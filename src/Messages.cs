@@ -133,9 +133,14 @@ public readonly record struct OrderView(string Site, string Item, MakeMode Mode,
 public readonly record struct LimitsView(int Min, int Max, CharacterId Worker, bool Gone);
 
 /// <summary>
-/// The skill a machine uses, a number of the game's.
+/// A machine that makes something: the skill it uses, a number of the game's, 0 for none, and its kind of work.
 /// </summary>
-public readonly record struct SkillView(string Site, int Stat);
+public readonly record struct StationView(string Site, int Stat, WorkKind Kind);
+
+/// <summary>
+/// The level of the players' characters in one skill that a machine uses.
+/// </summary>
+public sealed record LevelsView(int Stat, IReadOnlyDictionary<CharacterId, int> Levels);
 
 /// <summary>
 /// How a production line stands.
@@ -165,7 +170,7 @@ public sealed record BenchView(string Site, IReadOnlyList<LineView> Lines);
 /// Everything set in the world, published for the windows.
 /// </summary>
 public sealed record WorkersView(IReadOnlyList<WorkerView> Workers, IReadOnlyList<KindsView> Kinds, IReadOnlyList<OrderView> Orders,
-    IReadOnlyList<BenchView> Benches, IReadOnlyList<SkillView> Skills)
+    IReadOnlyList<BenchView> Benches, IReadOnlyList<StationView> Stations, IReadOnlyList<LevelsView> Levels)
 {
     /// <summary>
     /// What is set on <paramref name="character"/>; null for nothing.
@@ -191,7 +196,12 @@ public sealed record WorkersView(IReadOnlyList<WorkerView> Workers, IReadOnlyLis
     /// <summary>
     /// The skill the machine at <paramref name="site"/> uses; 0 for none.
     /// </summary>
-    public int SkillOf(string site) => Skills.FirstOrDefault(k => k.Site == site).Stat;
+    public int SkillOf(string site) => Stations.FirstOrDefault(s => s.Site == site).Stat;
+
+    /// <summary>
+    /// The characters' levels in a skill; null when no machine uses it.
+    /// </summary>
+    public IReadOnlyDictionary<CharacterId, int>? LevelsIn(int stat) => Levels.FirstOrDefault(l => l.Stat == stat)?.Levels;
 }
 
 /// <summary>
@@ -342,11 +352,24 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
             foreach (var line in bench.Lines) Write(writer, line);
         }
 
-        writer.Write(view.Skills.Count);
-        foreach (var skill in view.Skills)
+        writer.Write(view.Stations.Count);
+        foreach (var station in view.Stations)
         {
-            writer.Write(skill.Site);
+            writer.Write(station.Site);
+            writer.Write(station.Stat);
+            writer.Write((byte)station.Kind);
+        }
+
+        writer.Write(view.Levels.Count);
+        foreach (var skill in view.Levels)
+        {
             writer.Write(skill.Stat);
+            writer.Write(skill.Levels.Count);
+            foreach (var (character, level) in skill.Levels)
+            {
+                Wire.Write(writer, character);
+                writer.Write(level);
+            }
         }
     }
 
@@ -356,7 +379,17 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
             Wire.ReadList(reader, r => new OrderView(r.ReadString(), r.ReadString(), (MakeMode)r.ReadByte(), r.ReadInt32(), r.ReadInt32(), r.ReadBoolean(),
                 r.ReadBoolean(), ReadLimits(r))),
             Wire.ReadList(reader, r => new BenchView(r.ReadString(), Wire.ReadList(r, ReadLine))),
-            Wire.ReadList(reader, r => new SkillView(r.ReadString(), r.ReadInt32())));
+            Wire.ReadList(reader, r => new StationView(r.ReadString(), r.ReadInt32(), (WorkKind)r.ReadByte())),
+            Wire.ReadList(reader, ReadLevels));
+
+    static LevelsView ReadLevels(BinaryReader reader)
+    {
+        int stat = reader.ReadInt32();
+        var levels = new Dictionary<CharacterId, int>();
+        foreach (var (character, level) in Wire.ReadList(reader, r => (Wire.ReadCharacter(r), r.ReadInt32()))) levels[character] = level;
+
+        return new(stat, levels);
+    }
 
     static void Write(BinaryWriter writer, LineView line)
     {

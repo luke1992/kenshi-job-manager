@@ -533,15 +533,31 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     #region View
 
     /// <inheritdoc/>
-    public object? Publish(World world) => _workers.Count == 0 && _kinds.Count == 0 && _orders.Empty && _benches.Empty && !Skills(world).Any()
+    public object? Publish(World world) => _workers.Count == 0 && _kinds.Count == 0 && _orders.Empty && _benches.Empty && !Stations(world).Any()
         ? null : _view ??= View(world);
 
     /// <summary>
-    /// The skills of the players' machines that use one.
+    /// The players' machines that make something.
     /// </summary>
-    static IEnumerable<SkillView> Skills(World world) =>
-        world.Machines.All.Where(m => m.Data.Stat > 0 && (m.Craft is not null || m.Output is not null)
-            && world.Buildings.Find(m.Site) is { Complete: true } site && world.Players.IsHuman(site.Owner)).Select(m => new SkillView(m.Site, m.Data.Stat));
+    static IEnumerable<StationView> Stations(World world) =>
+        world.Machines.All.Where(m => (m.Craft is not null || m.Output is not null)
+            && world.Buildings.Find(m.Site) is { Complete: true } site && world.Players.IsHuman(site.Owner))
+            .Select(m => new StationView(m.Site, Math.Max(0, m.Data.Stat), WorkKinds.KindOf(m.Data)));
+
+    /// <summary>
+    /// The levels, as the limits count them, of the players' characters in the skills <paramref name="stations"/> use.
+    /// </summary>
+    static LevelsView[] Levels(World world, StationView[] stations)
+    {
+        var crew = new List<(CharacterId Id, CharacterCold Cold)>();
+        for (int slot = 0; slot < world.Characters.HighWater; slot++)
+            if (world.Characters.Cold(slot) is { DiedTick: < 0, Stats: not null } cold && world.Players.OfCharacter(cold) is not null
+                && !Meitou.Simulation.Factions.SquadRegistry.IsAnimal(cold)) crew.Add((world.Characters.IdOf(slot), cold));
+
+        return [.. stations.Select(s => s.Stat).Where(stat => stat > 0).Distinct().Order()
+            .Select(stat => new LevelsView(stat, crew.ToDictionary(c => c.Id, c => WorkerLimits.LevelOf(c.Cold, stat))))];
+    }
+
 
     WorkersView View(World world)
     {
@@ -566,7 +582,9 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         var kinds = _kinds.Where(k => k.Key < world.Players.Factions.Count)
             .Select(k => new KindsView(world.Players.Factions[k.Key].Index, [.. k.Value])).ToArray();
 
-        return new(workers, kinds, _orders.View(world), _benches.View(world), [.. Skills(world)]);
+        StationView[] stations = [.. Stations(world)];
+
+        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations));
     }
 
     #endregion

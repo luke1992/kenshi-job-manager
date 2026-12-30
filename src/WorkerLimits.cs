@@ -21,6 +21,11 @@ readonly record struct WorkerLimits(int Min, int Max, ulong Worker)
     public bool Open => this == default;
 
     /// <summary>
+    /// The character's level in a skill, a number of the game's, as the limits count it.
+    /// </summary>
+    public static int LevelOf(CharacterCold cold, int stat) => (int)(cold.Stats?[(StatsEnumerated)stat] ?? 0);
+
+    /// <summary>
     /// Whether the character may work the line at a machine that uses the skill <paramref name="stat"/>.
     /// </summary>
     public bool Fits(CharacterCold cold, int stat)
@@ -28,7 +33,7 @@ readonly record struct WorkerLimits(int Min, int Max, ulong Worker)
         if (Worker != 0 && cold.LastingId.Value != Worker) return false;
         if (Min == 0 && Max == 0 || stat <= 0) return true;
 
-        int level = (int)(cold.Stats?[(StatsEnumerated)stat] ?? 0);
+        int level = LevelOf(cold, stat);
 
         return level >= Min && (Max == 0 || level <= Max);
     }

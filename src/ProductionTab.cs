@@ -129,14 +129,23 @@ sealed class ProductionTab
     }
 
     /// <summary>
-    /// The player's finished machines that make something.
+    /// The player's finished machines that make something, by type: the kind of work, then the skill, then machines of the same building together.
     /// </summary>
     static List<MachineSnapshot> Machines(PlayerInterface player)
     {
         var snapshot = player.Session.CurrentSnapshot;
         var owned = snapshot.Buildings.Where(b => b.Complete && b.Owner == player.Viewer.Faction).Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
 
-        return [.. snapshot.Machines.Where(m => !m.IsStorage && (m.Craft is not null || m.Output is not null) && owned.Contains(m.Site))];
+        var stations = snapshot.Extra<WorkersView>()?.Stations.ToDictionary(s => s.Site) ?? [];
+
+        return [.. snapshot.Machines.Where(m => !m.IsStorage && (m.Craft is not null || m.Output is not null) && owned.Contains(m.Site))
+            .Select(m => (Machine: m, Name: player.Production.StationName(m), Station: stations.GetValueOrDefault(m.Site)))
+            .GroupBy(m => (m.Machine.Record, m.Station.Kind, m.Station.Stat))
+            .OrderBy(g => Array.IndexOf(WorkKinds.Order, g.Key.Kind)).ThenBy(g => g.Key.Stat)
+            .ThenBy(g => g.Select(m => m.Name).Min(StringComparer.CurrentCultureIgnoreCase), StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(g => g.Key.Record, StringComparer.Ordinal)
+            .SelectMany(g => g.OrderBy(m => m.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(m => m.Machine.Site, StringComparer.Ordinal))
+            .Select(m => m.Machine)];
     }
 
     #endregion
@@ -311,7 +320,8 @@ sealed class ProductionTab
     {
         var limits = line.Limits;
         float x = r.X;
-        int stat = player.Session.CurrentSnapshot.Extra<WorkersView>()?.SkillOf(machine.Site) ?? 0;
+        var view = player.Session.CurrentSnapshot.Extra<WorkersView>();
+        int stat = view?.SkillOf(machine.Site) ?? 0;
         if (stat > 0)
         {
             string skill = EditorRaceStats.EditorStatName((StatsEnumerated)stat);
@@ -330,9 +340,11 @@ sealed class ProductionTab
             x += 126f * s;
         }
 
-        var people = player.Session.CurrentSnapshot.Characters.Where(c => c.Faction == player.Viewer.Faction).OrderBy(c => c.Name).ToArray();
+        var levels = view?.LevelsIn(stat);
+        var people = player.Session.CurrentSnapshot.Characters.Where(c => c.Faction == player.Viewer.Faction && !c.Animal).OrderBy(c => c.Name).ToArray();
         int at = Array.FindIndex(people, c => !limits.Worker.IsNone && c.Id == limits.Worker);
-        string[] names = [limits.Gone || !limits.Worker.IsNone && at < 0 ? Text.Of("Someone gone") : Text.Of("Anyone"), .. people.Select(c => c.Name)];
+        string[] names = [limits.Gone || !limits.Worker.IsNone && at < 0 ? Text.Of("Someone gone") : Text.Of("Anyone"), 
+            .. people.Select(c => levels is not null && levels.TryGetValue(c.Id, out int level) ? Text.Of("{1} ({2})", c.Name, level) : c.Name)];
         canvas.Dropdown(Id(17, line, index), new(x, r.Y, MathF.Min(190f * s, r.X + r.Width - x), r.Height), names, at + 1,
             pick => player.Say(new SetLine(machine.Site, line.Id, LineChange.Worker, 0)
             {

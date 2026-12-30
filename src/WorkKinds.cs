@@ -131,6 +131,12 @@ static class WorkKinds
         return kind == WorkKind.Hauling && data.IsStorageBuilding ? [TaskType.OperateStorage] : [];
     }
 
+    /// <summary>
+    /// The kind of work a machine that makes something is, with or without a worker.
+    /// </summary>
+    public static WorkKind KindOf(MachineData data) =>
+        Operated(data) ?? (data.Farm is not null ? WorkKind.Farming : data.Function == MachineData.MineFunction ? WorkKind.Mining : WorkKind.Production);
+
     static WorkKind? Operated(MachineData data) =>
         !data.Operable ? null
             : data.IsResearch ? WorkKind.Research
