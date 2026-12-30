@@ -4,7 +4,7 @@ using Meitou.Simulation.Production;
 namespace JobManager;
 
 /// <summary>
-/// The orders set on machines: make a number of an item, or make it until the storages in reach hold a number. An order belongs to the
+/// The orders set on machines: make a number of an item, or make it until its settlement has a number. An order belongs to the
 /// machine and what it makes, so it holds whoever works there. Changed in the serial phases; <see cref="Holds"/> may be asked on any thread.
 /// </summary>
 sealed class MachineOrders
@@ -28,7 +28,7 @@ sealed class MachineOrders
     readonly Dictionary<Product, Order> _orders = [];
 
     /// <summary>
-    /// What was stored at the last look, for the building's panel.
+    /// What there was at the last look, for the building's panel.
     /// </summary>
     readonly Dictionary<Product, int> _stock = [];
 

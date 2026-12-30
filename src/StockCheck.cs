@@ -7,7 +7,7 @@ using Meitou.Simulation.Production;
 namespace JobManager;
 
 /// <summary>
-/// What the storages hold of a job's goods and whether they have room for more, worked out once per job and pass. Serial phases only.
+/// What there is of a job's goods and whether the storages have room for more, worked out once per job and pass. Serial phases only.
 /// </summary>
 sealed class StockCheck(World world)
 {
@@ -30,8 +30,9 @@ sealed class StockCheck(World world)
     readonly ItemFactory? _items = world.SystemOf<PopulationSystem>()?.Data.Items;
 
     /// <summary>
-    /// How many of the goods of <paramref name="job"/> are stored and whether more fit; null for a job without goods. A hauling job counts its
-    /// own storage, any other the storages of the building's owner within the game's job reach of it.
+    /// How many of the goods of <paramref name="job"/> there are and whether more fit; null for a job without goods. A hauling job counts its own
+    /// storage. Any other counts its settlement, as the game does for a crafting bench's bills, and has the room of the storages of the building's
+    /// owner within the game's job reach of it.
     /// </summary>
     public (int Stock, bool Room)? Of(PermaJob job) => PermaJobs.HasHaulReach(job.Type) && job.Site is { } site ? At(site) : null;
 
@@ -46,7 +47,8 @@ sealed class StockCheck(World world)
         var key = (id, haul, site.Owner);
         if (!_known.TryGetValue(key, out var found))
         {
-            found = haul ? OwnStorage(machine) : Goods(machine) is { } item ? Around(site.Position, site.Owner, item) : null;
+            found = haul ? OwnStorage(machine)
+                : Goods(machine) is { } item ? (InSettlement(machine, item), RoomAround(site.Position, site.Owner, item)) : null;
             _known[key] = found;
         }
 
@@ -143,22 +145,87 @@ sealed class StockCheck(World world)
         return (grid.Items.Sum(i => i.Quantity), room);
     }
 
-    (int Stock, bool Room) Around(Vector3 at, int owner, string item)
-    {
-        int stock = 0;
-        bool room = false;
-        var sample = _items?.Create(item);
-        foreach (var store in _stores)
-        {
-            if (store.Owner != owner || Vector3.DistanceSquared(store.Position, at) >= ProductionSystem.JobRangeSq) continue;
+    bool RoomAround(Vector3 at, int owner, string item) => _items?.Create(item) is { } sample
+        && _stores.Exists(s => s.Owner == owner && Vector3.DistanceSquared(s.Position, at) < ProductionSystem.JobRangeSq
+            && s.Machine.Data.Accepts(item, sample.Type) && s.Grid.HasRoomIn("main", sample));
 
-            foreach (var held in store.Grid.Items)
-                if (held.Record == item) stock += held.Quantity;
-            room = room || sample is not null && store.Machine.Data.Accepts(item, sample.Type) && store.Grid.HasRoomIn("main", sample);
+    #region The settlement's stock
+
+    /// <summary>
+    /// How many of an item the machine's settlement has: in its storages and machines, and carried by its people for it.
+    /// </summary>
+    int InSettlement(Machine machine, string item)
+    {
+        if (world.SystemOf<ProductionSystem>() is not { } production) return 0;
+
+        _settlements ??= Settlements(production);
+
+        return _settlements.TryGetValue(SettlementOf(production, machine), out var stock) ? stock.Totals.GetValueOrDefault(item) : 0;
+    }
+
+    Dictionary<CraftBillStocks.Settlement, CraftStock>? _settlements;
+
+    CraftBillStocks.Settlement SettlementOf(ProductionSystem production, Machine machine) =>
+        CraftBillStocks.SettlementOf(world, machine, production.Site(world, machine));
+
+    /// <summary>
+    /// Counts the players' settlements by the game's own count, which it keeps only for those with a bench's bill.
+    /// </summary>
+    Dictionary<CraftBillStocks.Settlement, CraftStock> Settlements(ProductionSystem production)
+    {
+        var settlements = new Dictionary<CraftBillStocks.Settlement, CraftStock>();
+        foreach (var machine in world.Machines.All)
+        {
+            if (!CraftStock.CanHoldStock(machine) || production.Site(world, machine) is not { } site || !world.Players.IsHuman(site.Owner)) continue;
+
+            var key = CraftBillStocks.SettlementOf(world, machine, site);
+            if (!settlements.TryGetValue(key, out var stock)) settlements[key] = stock = new(new Dictionary<string, int>());
+            stock.Machines.Add(machine);
         }
 
-        return (stock, room);
+        CraftStock? At(Machine machine) => settlements.GetValueOrDefault(SettlementOf(production, machine));
+
+        foreach (int slot in world.Characters.Slots(ColdColumn.Player))
+        {
+            if (!world.Characters.Next[slot].Alive || world.Characters.Cold(slot) is not { Inventory: { } bag } cold) continue;
+
+            foreach (var item in bag.Items.Concat(bag.Backpack?.Contents?.Items ?? []))
+                if (ProductionSystem.IsLoose(item) && CarriedFor(production, cold, item) is { } machine) At(machine)?.Carried.Add(item);
+        }
+
+        foreach (var stock in settlements.Values) stock.Recount();
+
+        return settlements;
     }
+
+    /// <summary>
+    /// The machine a loose stack is carried for, by the game's rule for bills: the one it is brought to, the one its carrier works at when that uses
+    /// it, or the one that made it while no storage takes it. Null for the character's own goods.
+    /// </summary>
+    Machine? CarriedFor(ProductionSystem production, CharacterCold cold, ItemInstance item)
+    {
+        if (cold is { HaulSite: { } to, HaulFetch: null } && (cold.HaulTo ?? to) == to && world.Machines.Find(to) is { } target
+            && ProductionSystem.Brings(world, cold, target, item)) return target;
+
+        var at = cold.OperateSite is { } place ? world.Machines.Find(place) : null;
+        if (at is not null && ProductionSystem.UsesUp(at, item.Record)) return at;
+        if (at is not null && Keeps(production, cold, at, item, ProductionSystem.RunningJobReach(cold))) return at;
+
+        foreach (var job in cold.Jobs)
+            if (job.Site is { } post && world.Machines.Find(post) is { } machine && Keeps(production, cold, machine, item, job.HaulReach)) return machine;
+
+        return null;
+    }
+
+    /// <summary>
+    /// Whether the character keeps what it made at the machine because no storage takes it.
+    /// </summary>
+    bool Keeps(ProductionSystem production, CharacterCold cold, Machine machine, ItemInstance item, Meitou.Simulation.Player.HaulReach? reach) =>
+        machine.Craft is not null ? production.KeepsMade(world, cold, machine, item, reach)
+            : machine.Output?.Recipe.Item == item.Record && production.Site(world, machine) is { } site
+                && production.StorageFor(world, site, item, cold, reach: reach) is null;
+
+    #endregion
 
     static List<Store> StoresOf(World world)
     {

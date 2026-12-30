@@ -61,8 +61,10 @@ sealed class Setup(IReadOnlyList<CharacterCold> crew, IReadOnlyList<(WorkKind Ki
         Enumerable.Range(0, crew.Count).OrderByDescending(i => Level(i, kind)).Take((crew.Count + Few - 1) / Few);
 
     /// <summary>
-    /// Gives the main works, the highest level first: one character for each kind that has stations, then up to the kind's share of all the places.
-    /// The second work is the best of what is left.
+    /// Gives the main works, the highest level first, up to each kind's share of all the places; then a kind left with nobody gets the one who
+    /// loses the fewest levels by it, among those their own kind can spare, and the less skilled of two.
+    /// The second work is the best of what is left. Where one skill is a character's best at two kinds, as a smith's is at the
+    /// benches and at the stations that beat plates, the benches win, unless the skill is one that other work is for.
     /// </summary>
     void ShareStations()
     {
@@ -72,30 +74,52 @@ sealed class Setup(IReadOnlyList<CharacterCold> crew, IReadOnlyList<(WorkKind Ki
         int total = places.Values.Sum();
         var pairs = Enumerable.Range(0, crew.Count)
             .SelectMany(i => places.Keys.Where(kind => MayWork(i, kind)).Select(kind => (Who: i, Kind: kind, Level: Level(i, kind))))
-            .OrderByDescending(p => p.Level).ThenBy(p => p.Kind).ThenBy(p => p.Who).ToArray();
+            .OrderByDescending(p => p.Level).ThenBy(p => p.Kind != WorkKind.Crafting ? 1 : IsCraftsman(p.Who, p.Level) ? 0 : 2).ThenBy(p => p.Kind).ThenBy(p => p.Who).ToArray();
 
         var main = new Dictionary<int, WorkKind>();
         var given = new Dictionary<WorkKind, int>();
-        Give(_ => 1);
-        Give(kind => (crew.Count * places[kind] + total - 1) / total);
+        var levels = new Dictionary<int, float>();
+        foreach (var (who, kind, level) in pairs)
+        {
+            if (main.ContainsKey(who) || given.GetValueOrDefault(kind) >= Most(kind)) continue;
+
+            main[who] = kind;
+            levels[who] = level;
+            given[kind] = given.GetValueOrDefault(kind) + 1;
+        }
+
+        foreach (var kind in places.Keys.Where(k => !given.ContainsKey(k) && Most(k) > 0).Order())
+        {
+            var spare = pairs.Where(p => p.Kind == kind && main.TryGetValue(p.Who, out var own) && given[own] > 1)
+                .OrderBy(p => levels[p.Who] - p.Level).ThenBy(p => p.Level).ThenBy(p => p.Who).ToArray();
+            if (spare.Length == 0) continue;
+
+            int who = spare[0].Who;
+            given[main[who]]--;
+            main[who] = kind;
+            given[kind] = 1;
+            levels[who] = spare[0].Level;
+        }
 
         foreach (var (who, kind) in main) _priorities[who][(int)kind] = 1;
         foreach (var own in pairs.Where(p => p.Kind != WorkKind.Turrets && main.GetValueOrDefault(p.Who, WorkKind.Turrets) != p.Kind).GroupBy(p => p.Who))
             _priorities[own.Key][(int)own.First().Kind] = main.ContainsKey(own.Key) ? Second : (byte)1;
 
-        void Give(Func<WorkKind, int> share)
+        // A gunner stays at the turret, so only a crew that can spare one has any.
+        int Most(WorkKind kind)
         {
-            foreach (var (who, kind, _) in pairs)
-            {
-                // A gunner stays at the turret, so only a crew that can spare one has any.
-                int most = kind == WorkKind.Turrets ? Math.Min(share(kind), crew.Count / Few) : share(kind);
-                if (main.ContainsKey(who) || given.GetValueOrDefault(kind) >= most) continue;
+            int share = (crew.Count * places[kind] + total - 1) / total;
 
-                main[who] = kind;
-                given[kind] = given.GetValueOrDefault(kind) + 1;
-            }
+            return kind == WorkKind.Turrets ? Math.Min(share, crew.Count / Few) : share;
         }
     }
+
+    /// <summary>
+    /// Whether the character's best level at the benches, <paramref name="best"/>, is in a craft: not in the labour or science a few of them take.
+    /// </summary>
+    bool IsCraftsman(int who, float best) => stations.Any(s => s.Kind == WorkKind.Crafting && mayWork(s.Machine, crew[who])
+        && (StatsEnumerated)s.Machine.Data.Stat is not (StatsEnumerated.None or StatsEnumerated.Labouring or StatsEnumerated.Science)
+        && Skill(who, (StatsEnumerated)s.Machine.Data.Stat) >= best);
 
     /// <summary>
     /// Whether the limits set on the stations of <paramref name="kind"/> leave the character one to work.

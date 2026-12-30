@@ -489,7 +489,7 @@ sealed class ProductionTab
         if (line.Mode != MakeMode.Unlimited)
         {
             int by = canvas.StepperPill(Id(9, line, index), new(r.X + 246f * s, y, 130f * s, h), Text.Of("{1}/{2}", line.Have, line.Amount), true, true,
-                Text.Of(line.Mode == MakeMode.Stock ? "In stock / wanted. Shift: 10 at a time" : "Made / wanted. Shift: 10 at a time"), false);
+                Text.Of(line.Mode == MakeMode.Stock ? "In the outpost / wanted: in storage, in machines and on their way. Shift: 10 at a time" : "Made / wanted. Shift: 10 at a time"), false);
             if (by != 0) Send(LineChange.Step, canvas.Input.ShiftHeld ? by * 10 : by);
         }
 

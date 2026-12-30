@@ -48,7 +48,7 @@ sealed class MachinePanel(ModContext context, ProductionTab production) : IUiExt
 
         bool stock = order.Mode == MakeMode.Stock;
         string name = stock ? Text.Of("{1} in stock", made.Name) : Text.Of("{1} made", made.Name);
-        string tooltip = stock ? Text.Of("Stops while storage in reach holds this many. Shift: 10 at a time")
+        string tooltip = stock ? Text.Of("Stops while the outpost has this many, in storage, in machines or on their way. Shift: 10 at a time")
             : Text.Of("Stops once this many are made. Shift: 10 at a time");
 
         return [new(name, (float)order.Have / order.Amount, $"{order.Have}/{order.Amount}", tooltip) { Step = by => Send(panel, LineChange.Step, by) }];
