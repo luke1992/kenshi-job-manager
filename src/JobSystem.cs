@@ -60,6 +60,11 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     Crew? _crew;
 
     /// <summary>
+    /// How many characters could work at a station by the priorities and limits set, as far as asked since the last look.
+    /// </summary>
+    readonly Dictionary<(string Site, WorkKind Kind), int> _able = [];
+
+    /// <summary>
     /// Commands that came while no lasting id could be given (between a save made in pause and the next tick), applied at the next inputs.
     /// </summary>
     readonly List<SimCommand> _waiting = [];
@@ -155,6 +160,12 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             return;
         }
 
+        if (command is SetUpAll all)
+        {
+            if (!SetUp(world, all)) _waiting.Add(all);
+            return;
+        }
+
         if (command is SetKind of && Enum.IsDefined(of.Kind) && of.Setting is JobSetting.WhileRoom or JobSetting.Reach)
         {
             if (RosterPlace(world, world.Players.SeatOf(of)?.Faction) is >= 0 and var place)
@@ -196,6 +207,46 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         DecisionSystem.Request(cold);
     }
+
+    /// <summary>
+    /// Empties the job lists of the giver's faction and sets everyone's priorities by skill; false when no lasting ids can be given now.
+    /// </summary>
+    bool SetUp(World world, SetUpAll command)
+    {
+        if (world.Players.SeatOf(command)?.Faction is not { } faction) return true;
+
+        var slots = new List<int>();
+        for (int slot = 0; slot < world.Characters.HighWater; slot++)
+        {
+            if (!world.Characters.Next[slot].Alive || world.Characters.Cold(slot) is not { DiedTick: < 0 } cold) continue;
+            if (faction.Includes(cold) && !Meitou.Simulation.Factions.SquadRegistry.IsAnimal(cold)) slots.Add(slot);
+        }
+
+        if (!slots.TrueForAll(slot => GiveIds(world, world.Characters.IdOf(slot), []))) return false;
+
+        CharacterCold[] crew = [.. slots.Select(slot => world.Characters.Cold(slot)!)];
+        var stations = world.Machines.All.Where(m => world.Buildings.Find(m.Site) is { Complete: true } site && site.Owner == faction.Index)
+            .SelectMany(m => WorkKinds.Stations.Where(k => WorkKinds.JobsAt(m.Data, k).Length > 0).Select(k => (k, m))).ToArray();
+        byte[][] priorities = new Setup(crew, stations, MayWork).Priorities();
+        for (int i = 0; i < crew.Length; i++)
+        {
+            for (int k = crew[i].Jobs.Count - 1; k >= 0; k--)
+                if (ReservedJob.RoleOf(crew[i].Jobs[k]) is null) ProductionSystem.RemoveJob(world, slots[i], k);
+
+            if (!_workers.TryGetValue(crew[i].LastingId.Value, out var worker)) _workers[crew[i].LastingId.Value] = worker = new();
+            worker.Rules.Clear();
+            priorities[i].CopyTo(worker.Priorities, 0);
+            Meitou.Simulation.Player.Orders.SetJobs(crew[i], true);
+        }
+
+        _look = true;
+        return true;
+    }
+
+    /// <summary>
+    /// Whether the limits set leave the character something to work at the machine.
+    /// </summary>
+    bool MayWork(Machine machine, CharacterCold cold) => machine.Craft is null ? _orders.Fits(machine, cold) : _benches.MayWork(machine, cold);
 
     static void Change(CharacterCold cold, Worker worker, SetPriority command)
     {
@@ -299,6 +350,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         _look = false;
         _view = null;
         _stock = null;
+        _able.Clear();
         var stock = new StockCheck(world);
         _orders.Look(world, stock);
         _crew = new(world, (cold, k) => _workers.TryGetValue(cold.LastingId.Value, out var w) && w.Blocked.ContainsKey(Saved(world, cold.Jobs[k])));
@@ -334,7 +386,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             if (id.IsNone || !world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { } cold) continue;
 
             // Counted again after each change, so two characters looking in the same tick do not take the same place.
-            fallback = new(world, _stock, Sent(world), WouldFit);
+            fallback = new(world, _stock, Sent(world), WouldFit, (machine, kind) => AbleAt(world, machine, kind));
             var before = worker.Doing;
             fallback.Look(slot, cold, worker, KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold)))));
             worker.Doing = ReservedJob.IndexIn(cold) is >= 0 and var at ? Saved(world, cold.Jobs[at]) : null;
@@ -346,6 +398,26 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             _view = null;
             _look = true;
         }
+    }
+
+    /// <summary>
+    /// How many characters could work at the machine as things are set: those with a priority on its kind of work whom its limits let.
+    /// </summary>
+    int AbleAt(World world, Machine machine, WorkKind kind)
+    {
+        if (_able.TryGetValue((machine.Site, kind), out int known)) return known;
+
+        int able = 0, owner = world.Buildings.Find(machine.Site)?.Owner ?? -1;
+        foreach (var (character, worker) in _workers)
+        {
+            if (worker.Priorities[(int)kind] == 0) continue;
+
+            var id = world.LastingIds.Find(new(character));
+            if (id.IsNone || !world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { DiedTick: < 0 } cold) continue;
+            if (Fallback.Owns(world, cold, owner) && MayWork(machine, cold)) able++;
+        }
+
+        return _able[(machine.Site, kind)] = able;
     }
 
     /// <summary>

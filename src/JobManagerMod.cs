@@ -15,6 +15,7 @@ public sealed class JobManagerMod : IMod
         context.RegisterCommand("set-jobs", new SetJobsCodec(), (world, command) => Seats.May(world, command, command.Character));
         context.RegisterCommand("set-priority", new SetPriorityCodec(), (world, command) => Seats.May(world, command, command.Character));
         context.RegisterCommand("set-kind", new SetKindCodec(), (world, command) => world.Players.SeatOf(command) is not null);
+        context.RegisterCommand("set-up-all", new SetUpAllCodec(), (world, command) => world.Players.SeatOf(command) is not null);
         context.RegisterCommand("set-line", new SetLineCodec(), (world, command) => world.Players.SeatOf(command) is not null);
         ReservedJob.Hide(context.Harmony);
         ProductionCount.Watch(context.Harmony);

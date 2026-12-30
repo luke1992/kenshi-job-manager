@@ -47,6 +47,12 @@ static class WorkKinds
     ];
 
     /// <summary>
+    /// The kinds that are a place to work at. Those a character gives the same priority are one to it: it goes where the fewest others could.
+    /// </summary>
+    public static readonly WorkKind[] Stations =
+        [WorkKind.Turrets, WorkKind.Farming, WorkKind.Mining, WorkKind.Production, WorkKind.Crafting, WorkKind.Research];
+
+    /// <summary>
     /// The jobs without a building that Medic is.
     /// </summary>
     static readonly TaskType[] MedicJobs = [TaskType.JobMedic, TaskType.SplintJob, TaskType.JobRepairRobot];

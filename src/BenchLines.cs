@@ -276,6 +276,12 @@ sealed class BenchLines
         || !limits.TryGetValue(bill.Id, out var limit) || limit.Fits(cold, machine.Data.Stat);
 
     /// <summary>
+    /// Whether the limits leave the character any line of the bench, whatever it is on now.
+    /// </summary>
+    public bool MayWork(Machine machine, CharacterCold cold) =>
+        !_benches.TryGetValue(machine.Site, out var lines) || lines.Count == 0 || lines.Exists(l => l.Limits.Fits(cold, machine.Data.Stat));
+
+    /// <summary>
     /// Whether the bench would turn to a line the character may work if it came: it is on one, or it is on none that anyone there may work.
     /// Serial phases only.
     /// </summary>

@@ -10,14 +10,16 @@ namespace JobManager;
 
 /// <summary>
 /// Finds work by priority for a character whose own jobs leave it free: the first kind of work, by priority and then in the order of
-/// <see cref="WorkKind"/>, that has something to do now, at the building with the fewest workers sent and then the nearest. Serial phases only.
+/// <see cref="WorkKinds.Order"/>, that has something to do now, at the building with the fewest workers sent, then the fewest who could work there,
+/// then the nearest. Serial phases only.
 /// </summary>
-sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string, int> sent, Func<Machine, CharacterCold, bool> wouldFit)
+sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string, int> sent, Func<Machine, CharacterCold, bool> wouldFit,
+    Func<Machine, WorkKind, int> ableAt)
 {
     /// <summary>
     /// A job that may be given, with what it is ranked by within its kind.
     /// </summary>
-    readonly record struct Candidate(PermaJob Job, int Sent, float DistanceSquared);
+    readonly record struct Candidate(PermaJob Job, WorkKind Kind, int Sent, int Able, float DistanceSquared);
 
     /// <summary>
     /// How long after a load a body may still be linked to its carrier, in ticks.
@@ -66,11 +68,15 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
         if (at >= 0 && Carries(world, slot, cold, at)) return;
 
         var now = at >= 0 ? WorkKinds.Of(world, cold.Jobs[at]) : null;
-        foreach (var kind in Ranked(worker))
+        foreach (var group in Ranked(worker))
         {
-            var rule = kinds[(int)kind];
-            if (kind == now && Allowed(cold.Jobs[at], rule) && !Trained(cold, cold.Jobs[at].Site) && HeldRuns(slot, cold, at)) return;
-            if (Pick(slot, cold, worker, kind, rule) is not { } job) continue;
+            bool stays = now is { } kind && group.Contains(kind) && Allowed(cold.Jobs[at], kinds[(int)kind]) && !Trained(cold, cold.Jobs[at].Site)
+                && HeldRuns(slot, cold, at);
+            if (Pick(slot, cold, worker, group, kinds, stays ? AbleHere(cold.Jobs[at], now!.Value) : int.MaxValue) is not { } job)
+            {
+                if (stays) return;
+                continue;
+            }
 
             Drop(world, slot, cold);
             Hold(cold, job);
@@ -86,9 +92,9 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
     /// </summary>
     PermaJob? Delivery(int slot, CharacterCold cold, Worker worker, JobRule[] kinds)
     {
-        foreach (var kind in Ranked(worker))
-            if (kind is WorkKind.Rescue or WorkKind.Corpses or WorkKind.Guard
-                && Pick(slot, cold, worker, kind, kinds[(int)kind]) is { } job && WorkKinds.MovesBodies(job.Type)) return job;
+        foreach (var group in Ranked(worker))
+            if (group[0] is WorkKind.Rescue or WorkKind.Corpses or WorkKind.Guard
+                && Pick(slot, cold, worker, group, kinds, int.MaxValue) is { } job && WorkKinds.MovesBodies(job.Type)) return job;
 
         return null;
     }
@@ -153,10 +159,18 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
     }
 
     /// <summary>
-    /// The kinds with a priority, first to last.
+    /// The kinds with a priority, first to last; the stations of the same priority together.
     /// </summary>
-    static IEnumerable<WorkKind> Ranked(Worker worker) =>
-        WorkKinds.Order.Where(k => worker.Priorities[(int)k] > 0).OrderBy(k => worker.Priorities[(int)k]);
+    static IEnumerable<WorkKind[]> Ranked(Worker worker) =>
+        WorkKinds.Order.Where(k => worker.Priorities[(int)k] > 0)
+            .GroupBy(k => (Priority: worker.Priorities[(int)k], First: WorkKinds.Stations.Contains(k) ? WorkKinds.Stations[0] : k))
+            .OrderBy(g => g.Key.Priority).Select(g => g.ToArray());
+
+    /// <summary>
+    /// How many could work at the station of <paramref name="job"/>: only one for fewer is worth leaving it for. 0 for a job at no station.
+    /// </summary>
+    int AbleHere(PermaJob job, WorkKind kind) =>
+        WorkKinds.Stations.Contains(kind) && job.Site is { } site && world.Machines.Find(site) is { } machine ? ableAt(machine, kind) : 0;
 
     /// <summary>
     /// Whether one of the player's own jobs can run now, so the priorities wait.
@@ -177,14 +191,20 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
         && (CharacterTask)world.Characters.Next[slot].Task == CharacterTask.Haul && cold.HaulItem is null && cold.HaulFetch is null;
 
     /// <summary>
-    /// The best job of <paramref name="kind"/> that can start now; null for none.
+    /// The best job of <paramref name="group"/> that can start now; null for none. With work under way that <paramref name="fewerThan"/> characters
+    /// could do, only a station nobody was sent to and that fewer could work at: someone else can take this one over, not that one.
     /// </summary>
-    PermaJob? Pick(int slot, CharacterCold cold, Worker worker, WorkKind kind, JobRule rule)
+    PermaJob? Pick(int slot, CharacterCold cold, Worker worker, WorkKind[] group, JobRule[] kinds, int fewerThan)
     {
-        foreach (var candidate in Candidates(slot, cold, kind).OrderBy(c => c.Sent).ThenBy(c => c.DistanceSquared)
-            .ThenBy(c => c.Job.Site, StringComparer.Ordinal).ThenBy(c => (int)c.Job.Type))
+        if (fewerThan == 0) return null;
+
+        foreach (var candidate in group.SelectMany(kind => Candidates(slot, cold, kind)).OrderBy(c => c.Sent).ThenBy(c => c.Able)
+            .ThenBy(c => c.DistanceSquared).ThenBy(c => c.Job.Site, StringComparer.Ordinal).ThenBy(c => (int)c.Job.Type))
         {
+            if (fewerThan != int.MaxValue && (candidate.Sent > 0 || candidate.Able >= fewerThan)) return null;
+
             var job = candidate.Job;
+            var rule = kinds[(int)candidate.Kind];
             if (rule.Reach > 0 && candidate.DistanceSquared > (float)rule.Reach * rule.Reach || !Allowed(job, rule)) continue;
 
             // Whom the player had it pick up stays with it: a prisoner on the way to a cage is no intruder to throw out.
@@ -200,14 +220,14 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
 
     IEnumerable<Candidate> Candidates(int slot, CharacterCold cold, WorkKind kind)
     {
-        foreach (var type in WorkKinds.Untargeted(kind)) yield return new(PermaJob.Untargeted(type), 0, 0);
+        foreach (var type in WorkKinds.Untargeted(kind)) yield return new(PermaJob.Untargeted(type), kind, 0, 0, 0);
 
         var from = world.Characters.Next[slot].Position;
         foreach (var machine in world.Machines.All)
         {
             var types = WorkKinds.JobsAt(machine.Data, kind);
             if (types.Length == 0) continue;
-            if (world.Buildings.Find(machine.Site) is not { Complete: true } site || !Owns(cold, site.Owner)) continue;
+            if (world.Buildings.Find(machine.Site) is not { Complete: true } site || !Owns(world, cold, site.Owner)) continue;
 
             float distance = Vector3.DistanceSquared(site.Position, from);
             if (distance >= ProductionSystem.JobRangeSq) continue;
@@ -216,7 +236,8 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
             bool operated = kind is not (WorkKind.Hauling or WorkKind.Corpses);
             if (operated && (others >= machine.Data.MaxOperators || !wouldFit(machine, cold) || Trained(cold, machine.Site))) continue;
 
-            foreach (var type in types) yield return new(new PermaJob(type, machine.Site), others, distance);
+            int able = WorkKinds.Stations.Contains(kind) ? ableAt(machine, kind) : 0;
+            foreach (var type in types) yield return new(new PermaJob(type, machine.Site), kind, others, able, distance);
         }
     }
 
@@ -260,5 +281,8 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
         }
     }
 
-    bool Owns(CharacterCold cold, int owner) => owner == cold.Faction || world.Players.OfCharacter(cold)?.Index == owner;
+    /// <summary>
+    /// Whether a building of faction <paramref name="owner"/> is the character's to work at.
+    /// </summary>
+    public static bool Owns(World world, CharacterCold cold, int owner) => owner == cold.Faction || world.Players.OfCharacter(cold)?.Index == owner;
 }

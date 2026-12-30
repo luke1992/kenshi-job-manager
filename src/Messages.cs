@@ -21,6 +21,11 @@ public sealed record SetPriority(CharacterId Character, WorkKind Kind, int Prior
 }
 
 /// <summary>
+/// Takes every job off the lists of the giver's whole faction and sets everyone's priorities by their skills (<see cref="Setup"/>).
+/// </summary>
+public sealed record SetUpAll : SimCommand, IPausedCommand;
+
+/// <summary>
 /// Changes the room or distance setting of a kind of work for the giver's faction.
 /// </summary>
 public sealed record SetKind(WorkKind Kind, JobSetting Setting, int Value) : SimCommand, IPausedCommand;
@@ -230,6 +235,18 @@ sealed class SetPriorityCodec : ICommandCodec<SetPriority>
     /// <inheritdoc/>
     public SetPriority Read(BinaryReader reader, long tick) =>
         new(Wire.ReadCharacter(reader), (WorkKind)reader.ReadByte(), reader.ReadByte()) { Tick = tick };
+}
+
+/// <summary>
+/// <see cref="SetUpAll"/> between a player's game and a server.
+/// </summary>
+sealed class SetUpAllCodec : ICommandCodec<SetUpAll>
+{
+    /// <inheritdoc/>
+    public void Write(BinaryWriter writer, SetUpAll command) { }
+
+    /// <inheritdoc/>
+    public SetUpAll Read(BinaryReader reader, long tick) => new() { Tick = tick };
 }
 
 /// <summary>

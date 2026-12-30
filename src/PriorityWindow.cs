@@ -6,7 +6,7 @@ using Meitou.Simulation;
 namespace JobManager;
 
 /// <summary>
-/// The priorities window: the faction's characters by the kinds of work, a click on a cell goes from none to 1 and on to 4;
+/// The priorities window: the faction's characters, squad by squad, by the kinds of work, a click on a cell goes from none to 1 and on to 4;
 /// a kind's name opens its settings, which hold for the whole faction.
 /// </summary>
 sealed class PriorityWindow(ModContext context)
@@ -17,7 +17,7 @@ sealed class PriorityWindow(ModContext context)
     const string WindowId = "priorities";
 
     /// <summary>
-    /// Characters on a page.
+    /// Lines on a page: characters and the names of their squads.
     /// </summary>
     const int Rows = 10;
 
@@ -25,16 +25,16 @@ sealed class PriorityWindow(ModContext context)
     CharacterId? _shown;
 
     /// <summary>
-    /// The characters and the page the last drawing showed.
+    /// The character on each line, none at a squad's name, and the page the last drawing showed.
     /// </summary>
-    CharacterId[] _characters = [];
+    CharacterId?[] _characters = [];
     int _page;
 
     /// <summary>
-    /// Every character with jobs of its own, with how many, and whether taking them all off waits for a second click.
+    /// Every character with jobs of its own, with how many, and the button that waits for a second click: "clear", "setup" or none.
     /// </summary>
     (CharacterId Character, int Jobs)[] _listed = [];
-    bool _sure;
+    string? _sure;
 
     /// <summary>
     /// The kind whose settings are open, and those settings as last drawn.
@@ -60,7 +60,7 @@ sealed class PriorityWindow(ModContext context)
     /// </summary>
     public void Open()
     {
-        _sure = false;
+        _sure = null;
         context.Swap(JobWindow.WindowId, WindowId);
     }
 
@@ -74,6 +74,7 @@ sealed class PriorityWindow(ModContext context)
             layout.Button("Kind" + (int)WorkKinds.Order[kind], 0.02f + name + kind * cell, 0.075f, cell - 0.004f, height);
         for (int row = 0; row < Rows; row++)
         {
+            layout.Label("Squad" + row, 0.02f, top + row * step, 0.96f, height);
             layout.Label("Who" + row, 0.02f, top + row * step, name, height);
             for (int kind = 0; kind < WorkKinds.Count; kind++)
                 layout.Button($"Cell{row}_{(int)WorkKinds.Order[kind]}", 0.02f + name + kind * cell, top + row * step, cell - 0.004f, height);
@@ -85,7 +86,8 @@ sealed class PriorityWindow(ModContext context)
         layout.Setting("Reach", panel + 2 * step, height);
 
         const float footer = panel + 3.2f * step;
-        layout.Button("ClearAll", 0.02f, footer, 0.4f, height);
+        layout.Button("ClearAll", 0.02f, footer, 0.32f, height);
+        layout.Button("SetUp", 0.35f, footer, 0.35f, height);
         layout.Button("Previous", 0.72f, footer, 0.07f, height);
         layout.Label("Page", 0.8f, footer, 0.1f, height, "Center");
         layout.Button("Next", 0.91f, footer, 0.07f, height);
@@ -99,10 +101,10 @@ sealed class PriorityWindow(ModContext context)
         var all = _snapshot?.Characters.Where(c => c is { IsPlayer: true, Animal: false }).ToArray() ?? [];
         if (all.FirstOrDefault(c => c.Id == _shown) is { } shown) all = [.. all.Where(c => c.Faction == shown.Faction)];
 
-        int pages = Math.Max(1, (all.Length + Rows - 1) / Rows);
-        _page = Math.Clamp(_page, 0, pages - 1);
-        var page = all.Skip(_page * Rows).Take(Rows).ToArray();
-        _characters = [.. page.Select(c => c.Id)];
+        var pages = Pages(BySquad(all));
+        _page = Math.Clamp(_page, 0, pages.Count - 1);
+        var page = pages[_page];
+        _characters = [.. page.Select(line => line.Who?.Id)];
         _listed = [.. all.Where(c => c.Jobs.Count > 0).Select(c => (c.Id, c.Jobs.Count))];
 
         bind.Label("Root", Text.Of("WORK PRIORITIES"));
@@ -111,21 +113,64 @@ sealed class PriorityWindow(ModContext context)
         for (int kind = 0; kind < WorkKinds.Count; kind++) bind.Button("Kind" + kind, "kind:" + kind, Name((WorkKind)kind));
         for (int row = 0; row < Rows; row++)
         {
-            bind.Label("Who" + row, row < page.Length ? page[row].Name : null);
+            var who = row < page.Count ? page[row].Who : null;
+            bind.Label("Squad" + row, row < page.Count && who is null ? page[row].Squad : null);
+            bind.Label("Who" + row, who?.Name);
             for (int kind = 0; kind < WorkKinds.Count; kind++)
             {
-                int priority = row < page.Length ? PriorityOf(page[row].Id, kind) : 0;
-                bind.Button($"Cell{row}_{kind}", $"cell:{row}:{kind}", row >= page.Length ? null : priority == 0 ? "-" : priority.ToString());
+                int priority = who is null ? 0 : PriorityOf(who.Id, kind);
+                bind.Button($"Cell{row}_{kind}", $"cell:{row}:{kind}", who is null ? null : priority == 0 ? "-" : priority.ToString());
             }
         }
 
         BindKind(bind, all.FirstOrDefault()?.Faction ?? -1);
         bind.Button("ClearAll", "clear", _listed.Length == 0 ? null
-            : _sure ? Text.Of("Sure? Removes {1} jobs of {2} characters", _listed.Sum(l => l.Jobs), _listed.Length)
+            : _sure == "clear" ? Text.Of("Sure? Removes {1} jobs of {2} characters", _listed.Sum(l => l.Jobs), _listed.Length)
             : Text.Of("Remove everyone's own jobs"));
-        bind.Button("Previous", "page:-1", pages > 1 ? "<" : null);
-        bind.Button("Next", "page:1", pages > 1 ? ">" : null);
-        bind.Label("Page", pages > 1 ? $"{_page + 1} / {pages}" : null);
+        bind.Button("SetUp", "setup", all.Length == 0 ? null
+            : _sure == "setup" ? Text.Of("Sure? Replaces jobs and priorities of {1}", all.Length)
+            : Text.Of("Set up everyone by skill"));
+        bind.Button("Previous", "page:-1", pages.Count > 1 ? "<" : null);
+        bind.Button("Next", "page:1", pages.Count > 1 ? ">" : null);
+        bind.Label("Page", pages.Count > 1 ? $"{_page + 1} / {pages.Count}" : null);
+    }
+
+    /// <summary>
+    /// The characters by squad: the squads in the game's order, each with its members in theirs, then those in no squad the game lists.
+    /// </summary>
+    List<(string Name, CharacterSnapshot[] Members)> BySquad(CharacterSnapshot[] all)
+    {
+        var left = all.ToDictionary(c => c.Id);
+        var squads = new List<(string, CharacterSnapshot[])>();
+        foreach (var squad in _snapshot is { } now ? now.PlayerSquads.Concat(now.IndependentSquads) : [])
+        {
+            var members = new List<CharacterSnapshot>();
+            foreach (var id in squad.Members)
+                if (left.Remove(id, out var member)) members.Add(member);
+
+            if (members.Count > 0) squads.Add((squad.Name, [.. members]));
+        }
+
+        if (left.Count > 0) squads.Add((Text.Of("Others"), [.. all.Where(c => left.ContainsKey(c.Id))]));
+
+        return squads;
+    }
+
+    /// <summary>
+    /// The lines of each page: a squad's name above its members, again where the squad goes on on the next page, never last on a page.
+    /// </summary>
+    static List<List<(string Squad, CharacterSnapshot? Who)>> Pages(List<(string Name, CharacterSnapshot[] Members)> squads)
+    {
+        var pages = new List<List<(string, CharacterSnapshot?)>> { new() };
+        foreach (var (name, members) in squads)
+            for (int i = 0; i < members.Length; i++)
+            {
+                if (pages[^1].Count + (i == 0 ? 2 : 1) > Rows) pages.Add([]);
+                if (i == 0 || pages[^1].Count == 0) pages[^1].Add((name, null));
+                pages[^1].Add((name, members[i]));
+            }
+
+        return pages;
     }
 
     /// <summary>
@@ -149,18 +194,21 @@ sealed class PriorityWindow(ModContext context)
 
     void Act(string action)
     {
-        bool sure = _sure;
-        _sure = false;
+        string? sure = _sure;
+        _sure = null;
         switch (action.Split(':'))
         {
             case ["jobs"]:
                 context.Swap(WindowId, JobWindow.WindowId);
                 break;
-            case ["clear"] when !sure:
-                _sure = true;
+            case ["setup"] when sure == "setup":
+                context.Enqueue(new SetUpAll { Tick = context.Tick });
+                break;
+            case ["clear" or "setup"] when sure != action:
+                _sure = action;
                 break;
             case ["clear"]:
-                foreach (var (character, jobs) in _listed) context.RemoveJobs(character, jobs);
+                foreach (var (listed, jobs) in _listed) context.RemoveJobs(listed, jobs);
                 break;
             case ["kind", var picked]:
                 var clicked = (WorkKind)WindowFill.Number(picked);
@@ -173,10 +221,11 @@ sealed class PriorityWindow(ModContext context)
             case ["page", var step]:
                 _page += WindowFill.Number(step);
                 break;
-            case ["cell", var row, var column] when WindowFill.Number(row) is var at && at < _characters.Length:
+            case ["cell", var row, var column] when WindowFill.Number(row) is var at && at < _characters.Length
+                && _characters[at] is { } character:
                 int kind = WindowFill.Number(column);
-                int next = (PriorityOf(_characters[at], kind) + 1) % (SetPriority.Last + 1);
-                context.Enqueue(new SetPriority(_characters[at], (WorkKind)kind, next) { Tick = context.Tick });
+                int next = (PriorityOf(character, kind) + 1) % (SetPriority.Last + 1);
+                context.Enqueue(new SetPriority(character, (WorkKind)kind, next) { Tick = context.Tick });
                 break;
         }
     }
