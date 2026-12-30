@@ -1,4 +1,5 @@
 using Meitou.Data.Gameplay.Ai;
+using Meitou.Data.Gameplay.Bodies;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Data.World;
 using Meitou.Simulation;
@@ -52,6 +53,36 @@ static class WorkKinds
     /// </summary>
     public static readonly WorkKind[] Stations =
         [WorkKind.Turrets, WorkKind.Farming, WorkKind.Mining, WorkKind.Production, WorkKind.Crafting, WorkKind.Research];
+
+    /// <summary>
+    /// The skills some kinds of work take whatever machines there are.
+    /// </summary>
+    public static readonly (WorkKind Kind, StatsEnumerated Skill)[] OwnSkills =
+    [
+        (WorkKind.Medic, StatsEnumerated.Medic), (WorkKind.Engineer, StatsEnumerated.Engineering), (WorkKind.Turrets, StatsEnumerated.Turrets),
+        (WorkKind.Research, StatsEnumerated.Science),
+    ];
+
+    /// <summary>
+    /// The limits a kind of work can have: whether it brings goods, which need room, and whether it has a place, which can be too far.
+    /// </summary>
+    public static (bool Goods, bool Target) LimitsOf(WorkKind kind) =>
+        (kind is WorkKind.Farming or WorkKind.Mining or WorkKind.Production or WorkKind.Crafting or WorkKind.Hauling,
+            kind is not (WorkKind.Medic or WorkKind.Engineer or WorkKind.Rescue or WorkKind.Loot or WorkKind.Guard));
+
+    /// <summary>
+    /// Whether the machine is worked with a trade, or with no skill at all. Some mods have stations that use a skill of the body, as the patrols
+    /// that use athletics: being good at that makes nobody the one for the work.
+    /// </summary>
+    public static bool IsTrade(MachineData data) => IsTrade((StatsEnumerated)data.Stat);
+
+    /// <summary>
+    /// Whether the skill is a trade, or none.
+    /// </summary>
+    public static bool IsTrade(StatsEnumerated skill) => skill is StatsEnumerated.None or StatsEnumerated.Labouring
+        or StatsEnumerated.Science or StatsEnumerated.Engineering or StatsEnumerated.Robotics or StatsEnumerated.SmithingWeapon
+        or StatsEnumerated.SmithingArmour or StatsEnumerated.SmithingBow or StatsEnumerated.Medic or StatsEnumerated.Turrets
+        or StatsEnumerated.Farming or StatsEnumerated.Cooking;
 
     /// <summary>
     /// The jobs without a building that Medic is.

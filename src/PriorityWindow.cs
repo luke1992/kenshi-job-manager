@@ -7,9 +7,9 @@ namespace JobManager;
 
 /// <summary>
 /// The priorities window: the faction's characters, squad by squad, by the kinds of work, a click on a cell goes from none to 1 and on to 4;
-/// a kind's name opens its settings, which hold for the whole faction.
+/// a kind's name opens its settings, which hold for the whole faction. The Meitou interface has <see cref="PriorityScreen"/> in its place.
 /// </summary>
-sealed class PriorityWindow(ModContext context)
+sealed class PriorityWindow(ModContext context, ProductionTab production)
 {
     /// <summary>
     /// The window's id.
@@ -56,10 +56,18 @@ sealed class PriorityWindow(ModContext context)
     }
 
     /// <summary>
-    /// Opens this window in place of the jobs window: the game opens every window in the middle, so two would cover each other.
+    /// Opens the priorities in place of the jobs window: the game opens every window in the middle, so two would cover each other.
     /// </summary>
     public void Open()
     {
+        if (context.MeitouUi.Active)
+        {
+            context.Interface.CloseWindow(JobWindow.WindowId);
+            production.ChoosePriorities();
+            context.Interface.OpenScreen(ModScreen.Overview, new(Tab: ProductionTab.Tab));
+            return;
+        }
+
         _sure = null;
         context.Swap(JobWindow.WindowId, WindowId);
     }
@@ -101,7 +109,7 @@ sealed class PriorityWindow(ModContext context)
         var all = _snapshot?.Characters.Where(c => c is { IsPlayer: true, Animal: false }).ToArray() ?? [];
         if (all.FirstOrDefault(c => c.Id == _shown) is { } shown) all = [.. all.Where(c => c.Faction == shown.Faction)];
 
-        var pages = Pages(BySquad(all));
+        var pages = Pages(BySquad(_snapshot, all));
         _page = Math.Clamp(_page, 0, pages.Count - 1);
         var page = pages[_page];
         _characters = [.. page.Select(line => line.Who?.Id)];
@@ -138,11 +146,11 @@ sealed class PriorityWindow(ModContext context)
     /// <summary>
     /// The characters by squad: the squads in the game's order, each with its members in theirs, then those in no squad the game lists.
     /// </summary>
-    List<(string Name, CharacterSnapshot[] Members)> BySquad(CharacterSnapshot[] all)
+    public static List<(string Name, CharacterSnapshot[] Members)> BySquad(WorldSnapshot? snapshot, CharacterSnapshot[] all)
     {
         var left = all.ToDictionary(c => c.Id);
         var squads = new List<(string, CharacterSnapshot[])>();
-        foreach (var squad in _snapshot is { } now ? now.PlayerSquads.Concat(now.IndependentSquads) : [])
+        foreach (var squad in snapshot is { } now ? now.PlayerSquads.Concat(now.IndependentSquads) : [])
         {
             var members = new List<CharacterSnapshot>();
             foreach (var id in squad.Members)
@@ -181,8 +189,7 @@ sealed class PriorityWindow(ModContext context)
         _rule = _kind is { } picked && _snapshot?.Extra<WorkersView>()?.Kinds.FirstOrDefault(k => k.Faction == faction) is { } kinds
             ? kinds.Rules[(int)picked]
             : default;
-        bool goods = _kind is WorkKind.Farming or WorkKind.Mining or WorkKind.Production or WorkKind.Crafting or WorkKind.Hauling;
-        bool target = _kind is not (null or WorkKind.Medic or WorkKind.Engineer or WorkKind.Rescue or WorkKind.Loot or WorkKind.Guard);
+        var (goods, target) = _kind is { } limited ? WorkKinds.LimitsOf(limited) : default;
 
         bind.Label("Picked", _kind is not { } kind ? Text.Of("Click a kind of work to set its limits")
             : target ? Text.Of("{1}, for everyone:", Name(kind))

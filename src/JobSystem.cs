@@ -234,7 +234,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         if (!slots.TrueForAll(slot => GiveIds(world, world.Characters.IdOf(slot), []))) return false;
 
         CharacterCold[] crew = [.. slots.Select(slot => world.Characters.Cold(slot)!)];
-        var stations = world.Machines.All.Where(m => world.Buildings.Find(m.Site) is { Complete: true } site && site.Owner == faction.Index)
+        var stations = world.Machines.All.Where(m => WorkKinds.IsTrade(m.Data) && world.Buildings.Find(m.Site) is { Complete: true } site && site.Owner == faction.Index)
             .SelectMany(m => WorkKinds.Stations.Where(k => WorkKinds.JobsAt(m.Data, k).Length > 0).Select(k => (k, m))).ToArray();
         byte[][] priorities = new Setup(crew, stations, MayWork).Priorities();
         for (int i = 0; i < crew.Length; i++)
@@ -575,7 +575,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     }
 
     /// <summary>
-    /// The levels, as the limits count them, of the players' characters in the skills <paramref name="stations"/> use.
+    /// The levels, as the limits count them, of the players' characters in the skills <paramref name="stations"/> use and those of
+    /// <see cref="WorkKinds.OwnSkills"/>.
     /// </summary>
     static LevelsView[] Levels(World world, StationView[] stations)
     {
@@ -584,7 +585,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             if (world.Characters.Cold(slot) is { DiedTick: < 0, Stats: not null } cold && world.Players.OfCharacter(cold) is not null
                 && !Meitou.Simulation.Factions.SquadRegistry.IsAnimal(cold)) crew.Add((world.Characters.IdOf(slot), cold));
 
-        return [.. stations.Select(s => s.Stat).Where(stat => stat > 0).Distinct().Order()
+        return [.. stations.Select(s => s.Stat).Where(stat => stat > 0).Concat(WorkKinds.OwnSkills.Select(own => (int)own.Skill)).Distinct().Order()
             .Select(stat => new LevelsView(stat, crew.ToDictionary(c => c.Id, c => WorkerLimits.LevelOf(c.Cold, stat))))];
     }
 

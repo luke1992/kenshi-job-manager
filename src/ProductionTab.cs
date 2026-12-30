@@ -14,7 +14,7 @@ namespace JobManager;
 
 /// <summary>
 /// The Production screen, in place of the overview's Crafting tab in the Meitou interface: every machine of the player's that makes something, and
-/// the chosen one's production lines. The Faithful interface keeps the original's tab.
+/// the chosen one's production lines; a switch turns to the work priorities. The Faithful interface keeps the original's tab.
 /// </summary>
 sealed class ProductionTab
 {
@@ -33,6 +33,7 @@ sealed class ProductionTab
     static readonly ulong LineScrollId = KitMotion.Id(Scope + 3);
     static readonly ulong RecipeSearchId = KitMotion.Id(Scope + 4);
     static readonly ulong RecipeScrollId = KitMotion.Id(Scope + 5);
+    static readonly ulong PageId = KitMotion.Id(Scope + 26);
 
     static readonly string[] Modes = ["Infinite", "In stock", "Make"];
 
@@ -75,6 +76,14 @@ sealed class ProductionTab
 
     string _recipeSearch = "";
 
+    static readonly string[] Pages = ["Machines", "Priorities"];
+
+    /// <summary>
+    /// The work priorities, and whether they show in place of the machines.
+    /// </summary>
+    readonly PriorityScreen _priorities = new();
+    bool _onPriorities;
+
     /// <summary>
     /// The machine chosen, by its building.
     /// </summary>
@@ -113,12 +122,22 @@ sealed class ProductionTab
     static void Leave(KitCanvas canvas)
     {
         if (canvas.Input.EditingId == MachineSearchId || canvas.Input.EditingId == RecipeSearchId) canvas.Input.CancelEdit();
+        PriorityScreen.Leave(canvas);
     }
 
     /// <summary>
     /// Shows the machine of <paramref name="site"/> the next time the screen is drawn.
     /// </summary>
-    public void Choose(string site) => _site = site;
+    public void Choose(string site)
+    {
+        _site = site;
+        _onPriorities = false;
+    }
+
+    /// <summary>
+    /// Shows the work priorities the next time the screen is drawn.
+    /// </summary>
+    public void ChoosePriorities() => _onPriorities = true;
 
     #endregion
 
@@ -130,7 +149,18 @@ sealed class ProductionTab
         if (production.CraftStation != _gameChoice)
         {
             _gameChoice = production.CraftStation;
-            if (_gameChoice is not null) _site = _gameChoice;
+            if (_gameChoice is not null) Choose(_gameChoice);
+        }
+
+        float bar = 24f * s;
+        bool priorities = canvas.SegmentedSwitch(PageId, new(r.X, r.Y, 260f * s, bar), Pages, _onPriorities ? 1 : 0) == 1;
+        if (priorities != _onPriorities) Leave(canvas);
+        _onPriorities = priorities;
+        r = new(r.X, r.Y + bar + 9f * s, r.Width, r.Height - bar - 9f * s);
+        if (_onPriorities)
+        {
+            _priorities.Draw(canvas, player, r, s);
+            return;
         }
 
         var machines = Machines(player);
@@ -198,11 +228,11 @@ sealed class ProductionTab
         }
 
         if (rows.Count == 0) canvas.DrawCenteredText(Text.Of("No matches"), well, 12f * s, canvas.Tokens.GreyedBright);
-        DrawList(canvas, MachineScrollId, well, rows.Count, 30f * s, 4f * s, s, (i, row) =>
+        KitParts.DrawList(canvas, MachineScrollId, well, rows.Count, 30f * s, 4f * s, s, (i, row) =>
         {
             if (rows[i].Machine is not { } machine)
             {
-                DrawText(canvas, rows[i].Header!, row, 4f * s, 12f * s, canvas.Tokens.BrassLight);
+                KitParts.DrawText(canvas, rows[i].Header!, row, 4f * s, 12f * s, canvas.Tokens.BrassLight);
                 return;
             }
 
@@ -210,7 +240,7 @@ sealed class ProductionTab
             var (mark, stand) = marks[machine.Site];
             float width = canvas.Renderer.MeasureText(mark, 10.5f * s);
             canvas.DrawRightText(mark, new(face.X, face.Y, face.Width - 7f * s, face.Height), 10.5f * s, ColourOf(canvas, stand));
-            DrawText(canvas, player.Production.StationName(machine), new(face.X, face.Y, face.Width - width - 12f * s, face.Height), 8f * s, 12f * s, ink);
+            KitParts.DrawText(canvas, player.Production.StationName(machine), new(face.X, face.Y, face.Width - width - 12f * s, face.Height), 8f * s, 12f * s, ink);
             if (!clicked) return;
 
             _site = machine.Site;
@@ -329,7 +359,7 @@ sealed class ProductionTab
             var order = view?.OrderOf(machine.Site, made.Item);
             var only = new LineView(Guid.Empty, made.Item, order?.Mode ?? MakeMode.Unlimited, order?.Amount ?? 0, order?.Have ?? 0,
                 order?.Paused == true ? LineState.Paused : LineState.Next, -1, order?.Limits ?? new(0, 0, CharacterId.None, false));
-            DrawList(canvas, LineScrollId, well, 1, LineHeight * s, 6f * s, s,
+            KitParts.DrawList(canvas, LineScrollId, well, 1, LineHeight * s, 6f * s, s,
                 (_, row) => DrawLine(canvas, player, machine, only, made.Name, 0, StateOf(machine, order), null, 0, 1, row, s));
             return;
         }
@@ -347,7 +377,7 @@ sealed class ProductionTab
         IReadOnlyList<CraftOptionView> options, UiRect well, float s)
     {
         float height = LineHeight * s, gap = 6f * s, pitch = height + gap;
-        var inner = Inner(well, s);
+        var inner = KitParts.Inner(well, s);
         ScrollForDrag(canvas, inner, lines.Count * pitch, s);
         float top = inner.Y - canvas.Input.ScrollOffset(LineScrollId);
         Guid[] ids = [.. lines.Select(l => l.Id)];
@@ -372,7 +402,7 @@ sealed class ProductionTab
         canvas.Renderer.PushClip(inner);
         _drag.DrawTargetSlot(canvas, inner, top, pitch, height, s);
         canvas.Renderer.PopClip();
-        DrawList(canvas, LineScrollId, well, lines.Count, height, gap, s, (i, row) =>
+        KitParts.DrawList(canvas, LineScrollId, well, lines.Count, height, gap, s, (i, row) =>
         {
             if (i == _drag.Lifted) return;
 
@@ -478,7 +508,7 @@ sealed class ProductionTab
 
         float stateWidth = canvas.Renderer.MeasureText(state.Text, 11.5f * s);
         canvas.DrawRightText(state.Text, new(r.X, top, r.Width - 8f * s, text), 11.5f * s, ColourOf(canvas, state.Stand));
-        DrawText(canvas, name, new(x, top, r.X + r.Width - stateWidth - 20f * s - x, text), 0, 13f * s, paused ? canvas.Tokens.GreyedBright : canvas.Tokens.PaperLight);
+        KitParts.DrawText(canvas, name, new(x, top, r.X + r.Width - stateWidth - 20f * s - x, text), 0, 13f * s, paused ? canvas.Tokens.GreyedBright : canvas.Tokens.PaperLight);
 
         void Send(LineChange change, int value) =>
             player.Say(new SetLine(machine.Site, line.Id, change, value) { Tick = player.Session.CommandTick });
@@ -538,7 +568,7 @@ sealed class ProductionTab
         if (stat > 0)
         {
             string skill = EditorRaceStats.EditorStatName((StatsEnumerated)stat);
-            DrawText(canvas, skill, new(x, r.Y, 104f * s, r.Height), 0, 11.5f * s, canvas.Tokens.Main);
+            KitParts.DrawText(canvas, skill, new(x, r.Y, 104f * s, r.Height), 0, 11.5f * s, canvas.Tokens.Main);
             x += 108f * s;
 
             int step = canvas.Input.ShiftHeld ? 1 : 5;
@@ -646,7 +676,7 @@ sealed class ProductionTab
                 : _onlyMakeable && _recipeSearch.Trim().Length == 0 ? Text.Of("No materials for any recipe") : Text.Of("No matches"),
                 well, 12f * s, canvas.Tokens.GreyedBright);
 
-        DrawList(canvas, RecipeScrollId, well, rows.Count, 28f * s, 4f * s, s, (i, row) => DrawRecipe(canvas, player, machine, rows[i], view, full, row, s));
+        KitParts.DrawList(canvas, RecipeScrollId, well, rows.Count, 28f * s, 4f * s, s, (i, row) => DrawRecipe(canvas, player, machine, rows[i], view, full, row, s));
     }
 
     /// <summary>
@@ -726,7 +756,7 @@ sealed class ProductionTab
         float x = face.X + 8f * s;
         x += DrawIcon(canvas, player, option.Product, option.Name, x, face.Y + 4f * s, s);
         if (lacks && x > face.X + 8f * s) canvas.Renderer.Rect(new(face.X + 8f * s, face.Y + 4f * s, 40f * s, 20f * s), UiTokens.Rgba(20, 16, 13, 0.55f), 0);
-        DrawText(canvas, option.Name, new(x, face.Y, right - 8f * s - x, face.Height), 0, 12f * s, lacks ? canvas.Tokens.GreyedBright : ink);
+        KitParts.DrawText(canvas, option.Name, new(x, face.Y, right - 8f * s - x, face.Height), 0, 12f * s, lacks ? canvas.Tokens.GreyedBright : ink);
         if (clicked) player.Say(new QueueCraft(machine.Site, option.Key) { BillId = Guid.NewGuid(), Tick = player.Session.CommandTick });
     }
 
@@ -754,38 +784,6 @@ sealed class ProductionTab
     }
 
     /// <summary>
-    /// The part of a list's well its rows are in.
-    /// </summary>
-    static UiRect Inner(UiRect well, float s) =>
-        new(well.X + 6f * s, well.Y + 6f * s, well.Width - 20f * s, MathF.Max(0, well.Height - 12f * s));
-
-    /// <summary>
-    /// Draws the rows of a scrolled list that show; one partly out of it takes the pointer only inside. <paramref name="place"/> moves a row from
-    /// its place in the list.
-    /// </summary>
-    static void DrawList(KitCanvas canvas, ulong scrollId, UiRect well, int count, float height, float gap, float s, Action<int, UiRect> draw,
-        Func<int, UiRect, UiRect>? place = null)
-    {
-        var inner = Inner(well, s);
-        float content = count * (height + gap);
-        float scroll = canvas.Input.Scroll(scrollId, well, content, viewHeight: inner.Height, barPadY: 5f * s, barHitW: 14f * s);
-
-        canvas.Renderer.PushClip(inner);
-        bool blocked = canvas.Input.BlockedByWindow;
-        canvas.Input.BlockedByWindow |= !inner.Contains(canvas.Input.Pointer.X, canvas.Input.Pointer.Y);
-        for (int i = 0; i < count; i++)
-        {
-            var row = new UiRect(inner.X, inner.Y + i * (height + gap) - scroll, inner.Width, height);
-            if (place is not null) row = place(i, row);
-            if (row.Y + row.Height >= inner.Y && row.Y <= inner.Y + inner.Height) draw(i, row);
-        }
-
-        canvas.Input.BlockedByWindow = blocked;
-        canvas.Renderer.PopClip();
-        canvas.Scrollbar(scrollId, well, content, inner.Height, insetRight: 3f, padY: 5f);
-    }
-
-    /// <summary>
     /// Draws a product's icon, with the item's inventory tooltip under the pointer; answers the width it takes, 0 while there is no picture.
     /// </summary>
     static float DrawIcon(KitCanvas canvas, PlayerInterface player, InventoryItemView? product, string name, float x, float y, float s)
@@ -797,10 +795,6 @@ sealed class ProductionTab
 
         return 46f * s;
     }
-
-    static void DrawText(KitCanvas canvas, string text, UiRect r, float inset, float size, Vector4 colour) =>
-        canvas.Renderer.DrawText(canvas.Renderer.FitText(text, MathF.Max(0, r.Width - inset), size), r.X + inset,
-            r.Y + (r.Height - canvas.Renderer.LineHeight(size)) * 0.5f, size, colour);
 
     #endregion
 }

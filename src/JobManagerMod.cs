@@ -22,10 +22,10 @@ public sealed class JobManagerMod : IMod
         ProductionCount.Watch(context.Harmony);
         context.RegisterSnapshotExtra("workers", new WorkersViewCodec());
 
-        var priorities = new PriorityWindow(context);
+        var production = new ProductionTab();
+        var priorities = new PriorityWindow(context, production);
         priorities.Register();
         new JobWindow(context, priorities).Register();
-        var production = new ProductionTab();
         ProductionTab.Replace(context.Harmony, production);
         context.AddUi(new MachinePanel(context, production));
     }

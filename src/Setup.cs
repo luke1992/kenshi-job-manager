@@ -61,65 +61,135 @@ sealed class Setup(IReadOnlyList<CharacterCold> crew, IReadOnlyList<(WorkKind Ki
         Enumerable.Range(0, crew.Count).OrderByDescending(i => Level(i, kind)).Take((crew.Count + Few - 1) / Few);
 
     /// <summary>
-    /// Gives the main works, the highest level first, up to each kind's share of all the places; then a kind left with nobody gets the one who
-    /// loses the fewest levels by it, among those their own kind can spare, and the less skilled of two.
-    /// The second work is the best of what is left. Where one skill is a character's best at two kinds, as a smith's is at the
-    /// benches and at the stations that beat plates, the benches win, unless the skill is one that other work is for.
+    /// The stations of one kind that use one skill, and how many of the crew are given them as their main work.
+    /// </summary>
+    readonly record struct Post(WorkKind Kind, StatsEnumerated Stat, int Share);
+
+    /// <summary>
+    /// What a level at the benches counts for more than the same one elsewhere: a smith's skill serves at the stations that beat plates too.
+    /// </summary>
+    const float BenchesFirst = 0.5f;
+
+    /// <summary>
+    /// Gives everyone a main work so that together they are at the highest levels, each post up to its share of all the places; then a kind left
+    /// with nobody gets the one who loses the fewest levels by it, among those their own kind can spare. The second work is the best of what is left.
     /// </summary>
     void ShareStations()
     {
-        var places = stations.GroupBy(s => s.Kind).ToDictionary(g => g.Key, g => g.Sum(s => Math.Max(1, s.Machine.Data.MaxOperators)));
-        if (places.Count == 0) return;
+        var posts = Posts();
+        if (posts.Length == 0) return;
 
-        int total = places.Values.Sum();
-        var pairs = Enumerable.Range(0, crew.Count)
-            .SelectMany(i => places.Keys.Where(kind => MayWork(i, kind)).Select(kind => (Who: i, Kind: kind, Level: Level(i, kind))))
-            .OrderByDescending(p => p.Level).ThenBy(p => p.Kind != WorkKind.Crafting ? 1 : IsCraftsman(p.Who, p.Level) ? 0 : 2).ThenBy(p => p.Kind).ThenBy(p => p.Who).ToArray();
+        var main = Improved(posts, HighestFirst(posts));
+        Staff(posts, main);
 
-        var main = new Dictionary<int, WorkKind>();
-        var given = new Dictionary<WorkKind, int>();
-        var levels = new Dictionary<int, float>();
-        foreach (var (who, kind, level) in pairs)
+        var kinds = posts.Select(p => p.Kind).Distinct().ToArray();
+        for (int who = 0; who < crew.Count; who++)
         {
-            if (main.ContainsKey(who) || given.GetValueOrDefault(kind) >= Most(kind)) continue;
+            if (main[who] is { } own) _priorities[who][(int)own.Kind] = 1;
 
-            main[who] = kind;
-            levels[who] = level;
-            given[kind] = given.GetValueOrDefault(kind) + 1;
-        }
-
-        foreach (var kind in places.Keys.Where(k => !given.ContainsKey(k) && Most(k) > 0).Order())
-        {
-            var spare = pairs.Where(p => p.Kind == kind && main.TryGetValue(p.Who, out var own) && given[own] > 1)
-                .OrderBy(p => levels[p.Who] - p.Level).ThenBy(p => p.Level).ThenBy(p => p.Who).ToArray();
-            if (spare.Length == 0) continue;
-
-            int who = spare[0].Who;
-            given[main[who]]--;
-            main[who] = kind;
-            given[kind] = 1;
-            levels[who] = spare[0].Level;
-        }
-
-        foreach (var (who, kind) in main) _priorities[who][(int)kind] = 1;
-        foreach (var own in pairs.Where(p => p.Kind != WorkKind.Turrets && main.GetValueOrDefault(p.Who, WorkKind.Turrets) != p.Kind).GroupBy(p => p.Who))
-            _priorities[own.Key][(int)own.First().Kind] = main.ContainsKey(own.Key) ? Second : (byte)1;
-
-        // A gunner stays at the turret, so only a crew that can spare one has any.
-        int Most(WorkKind kind)
-        {
-            int share = (crew.Count * places[kind] + total - 1) / total;
-
-            return kind == WorkKind.Turrets ? Math.Min(share, crew.Count / Few) : share;
+            var second = kinds.Where(k => k != WorkKind.Turrets && k != main[who]?.Kind && MayWork(who, k)).OrderByDescending(k => Level(who, k)).ThenBy(k => k)
+                .Select(k => (WorkKind?)k).FirstOrDefault();
+            if (second is { } next) _priorities[who][(int)next] = main[who] is null ? (byte)1 : Second;
         }
     }
 
     /// <summary>
-    /// Whether the character's best level at the benches, <paramref name="best"/>, is in a craft: not in the labour or science a few of them take.
+    /// The posts there are. A gunner stays at the turret, so only a crew that can spare one has any.
     /// </summary>
-    bool IsCraftsman(int who, float best) => stations.Any(s => s.Kind == WorkKind.Crafting && mayWork(s.Machine, crew[who])
-        && (StatsEnumerated)s.Machine.Data.Stat is not (StatsEnumerated.None or StatsEnumerated.Labouring or StatsEnumerated.Science)
-        && Skill(who, (StatsEnumerated)s.Machine.Data.Stat) >= best);
+    Post[] Posts()
+    {
+        int total = stations.Sum(s => Places(s.Machine));
+
+        return [.. stations.GroupBy(s => (s.Kind, Stat: (StatsEnumerated)s.Machine.Data.Stat)).OrderBy(g => g.Key.Kind).ThenBy(g => g.Key.Stat)
+            .Select(g =>
+            {
+                int share = (crew.Count * g.Sum(s => Places(s.Machine)) + total - 1) / total;
+                return new Post(g.Key.Kind, g.Key.Stat, g.Key.Kind == WorkKind.Turrets ? Math.Min(share, crew.Count / Few) : share);
+            })
+            .Where(p => p.Share > 0)];
+
+        static int Places(Machine machine) => Math.Max(1, machine.Data.MaxOperators);
+    }
+
+    /// <summary>
+    /// A post for each of the crew, the highest level first; null for one no post is left for.
+    /// </summary>
+    Post?[] HighestFirst(Post[] posts)
+    {
+        var main = new Post?[crew.Count];
+        foreach (var (who, post, _) in Enumerable.Range(0, crew.Count).SelectMany(i => posts.Select(p => (Who: i, Post: p, Worth: Worth(i, p))))
+            .Where(p => p.Worth is not null).OrderByDescending(p => p.Worth).ThenBy(p => p.Post.Kind).ThenBy(p => p.Post.Stat).ThenBy(p => p.Who))
+            if (main[who] is null && main.Count(m => m == post) < post.Share) main[who] = post;
+
+        return main;
+    }
+
+    /// <summary>
+    /// The posts after every change that raises the crew's levels together: one moved to a post with a place left, or two that change places.
+    /// </summary>
+    Post?[] Improved(Post[] posts, Post?[] main)
+    {
+        const float least = 0.01f;
+        for (bool better = true; better;)
+        {
+            better = false;
+            for (int who = 0; who < crew.Count; who++)
+            {
+                foreach (var post in posts)
+                {
+                    if (main[who] is not { } own || post == own || main.Count(m => m == post) >= post.Share) continue;
+                    if (Worth(who, post) is not { } there || there <= Worth(who, own) + least) continue;
+
+                    main[who] = post;
+                    better = true;
+                }
+
+                for (int other = who + 1; other < crew.Count; other++)
+                {
+                    if (main[who] is not { } mine || main[other] is not { } theirs || mine == theirs) continue;
+                    if (Worth(who, theirs) + Worth(other, mine) is not { } swapped || swapped <= Worth(who, mine) + Worth(other, theirs) + least) continue;
+
+                    (main[who], main[other]) = (theirs, mine);
+                    better = true;
+                }
+            }
+        }
+
+        return main;
+    }
+
+    /// <summary>
+    /// Gives each kind left with nobody the one who loses the fewest levels by it, the less skilled of two, from a kind with more than one.
+    /// </summary>
+    void Staff(Post[] posts, Post?[] main)
+    {
+        foreach (var kind in posts.Select(p => p.Kind).Distinct().ToArray())
+        {
+            if (main.Any(m => m?.Kind == kind)) continue;
+
+            var best = Enumerable.Range(0, crew.Count).Where(i => main[i] is { } own && main.Count(m => m?.Kind == own.Kind) > 1)
+                .SelectMany(i => posts.Where(p => p.Kind == kind && Worth(i, p) is not null).Select(p => (Who: i, Post: p, Worth: Worth(i, p)!.Value)))
+                .OrderBy(p => Worth(p.Who, main[p.Who]!.Value) - p.Worth).ThenBy(p => p.Worth).ThenBy(p => p.Who).ToArray();
+            if (best.Length > 0) main[best[0].Who] = best[0].Post;
+        }
+    }
+
+    /// <summary>
+    /// What the character is worth at the post: its level there; null where the limits leave it no station.
+    /// </summary>
+    float? Worth(int who, Post post)
+    {
+        if (!_worth.TryGetValue((who, post), out var worth))
+        {
+            bool craft = post.Kind == WorkKind.Crafting && post.Stat is not (StatsEnumerated.None or StatsEnumerated.Labouring or StatsEnumerated.Science);
+            bool may = stations.Any(s => s.Kind == post.Kind && (StatsEnumerated)s.Machine.Data.Stat == post.Stat && mayWork(s.Machine, crew[who]));
+            _worth[(who, post)] = worth = may ? Skill(who, post.Stat) + (craft ? BenchesFirst : 0) : null;
+        }
+
+        return worth;
+    }
+
+    readonly Dictionary<(int Who, Post Post), float?> _worth = [];
 
     /// <summary>
     /// Whether the limits set on the stations of <paramref name="kind"/> leave the character one to work.

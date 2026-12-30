@@ -117,6 +117,11 @@ static class WindowFill
     };
 
     /// <summary>
+    /// A setting's distance in metres.
+    /// </summary>
+    public static int Metres(int reach) => reach / Metre;
+
+    /// <summary>
     /// World units in a metre.
     /// </summary>
     const int Metre = 10;

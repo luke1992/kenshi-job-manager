@@ -186,9 +186,9 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
             ? new(LevelAt(cold, machine), ableAt(machine, kind)) : null;
 
     /// <summary>
-    /// The character's whole level in the machine's skill, 0 for one that uses none: levels that show alike count as equal.
+    /// The character's whole level in the machine's trade, 0 for one that uses none: levels that show alike count as equal.
     /// </summary>
-    static int LevelAt(CharacterCold cold, Machine machine) => machine.Data.Stat > 0 ? WorkerLimits.LevelOf(cold, machine.Data.Stat) : 0;
+    static int LevelAt(CharacterCold cold, Machine machine) => machine.Data.Stat > 0 && WorkKinds.IsTrade(machine.Data) ? WorkerLimits.LevelOf(cold, machine.Data.Stat) : 0;
 
     /// <summary>
     /// Whether one of the player's own jobs can run now, so the priorities wait.
