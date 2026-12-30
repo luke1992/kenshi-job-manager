@@ -292,7 +292,7 @@ sealed class ProductionTab
             var (mark, stand) = marks[machine.Site];
             float width = canvas.Renderer.MeasureText(mark, 10.5f * s);
             canvas.DrawRightText(mark, new(face.X, face.Y, face.Width - 7f * s, face.Height), 10.5f * s, ColourOf(canvas, stand));
-            KitParts.DrawText(canvas, player.Production.StationName(machine), new(face.X, face.Y, face.Width - width - 12f * s, face.Height), 8f * s, 12f * s, ink);
+            KitParts.DrawText(canvas, RowName(player, machine), new(face.X, face.Y, face.Width - width - 12f * s, face.Height), 8f * s, 12f * s, ink);
             if (!clicked) return;
 
             _site = machine.Site;
@@ -371,8 +371,33 @@ sealed class ProductionTab
                 .OrderBy(t => Vector3.DistanceSquared(t.Position, at)).FirstOrDefault()?.Number ?? 0;
         }
 
-        return CraftStationGroups.Of(machines, player.Production.StationName, TownOf, n => snapshot.Outposts.FirstOrDefault(t => t.Number == n)?.Name,
+        return CraftStationGroups.Of(machines, m => FoundProduct(snapshot, m) ?? player.Production.StationName(m), TownOf, n => snapshot.Outposts.FirstOrDefault(t => t.Number == n)?.Name,
             player.TownPanel.ActiveTown()?.Number ?? 0, _machineSearch);
+    }
+
+    /// <summary>
+    /// The first thing the machine can make that the search finds, the one whose name begins with it before others; null for none or without a search.
+    /// </summary>
+    string? FoundProduct(WorldSnapshot snapshot, MachineSnapshot machine)
+    {
+        string query = _machineSearch.Trim();
+        if (query.Length == 0) return null;
+        if (machine.Craft is null)
+            return machine.Output is { } made && made.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase) ? made.Name : null;
+
+        return (snapshot.Crafts.GetValueOrDefault(machine.Site) ?? []).Where(o => OverviewCraftTab.Matches(o, query)).Select(o => o.Name)
+            .OrderBy(name => name.StartsWith(query, StringComparison.CurrentCultureIgnoreCase) ? 0 : 1).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// A machine's name in the list, with what the search found it by when that is not the name.
+    /// </summary>
+    string RowName(PlayerInterface player, MachineSnapshot machine)
+    {
+        string name = player.Production.StationName(machine);
+
+        return !name.Contains(_machineSearch.Trim(), StringComparison.CurrentCultureIgnoreCase) && FoundProduct(player.Session.CurrentSnapshot, machine) is { } product
+            ? Text.Of("{1}: {2}", name, product) : name;
     }
 
     /// <summary>

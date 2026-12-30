@@ -1,6 +1,6 @@
 {
   "id": "job.manager",
-  "version": "0.15.0",
+  "version": "0.15.1",
   "apiVersion": 9,
   "assemblies": ["JobManager.dll"],
   "entry": "JobManager.JobManagerMod"

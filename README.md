@@ -2,7 +2,7 @@
 
 A code mod for [MeitouClient](https://github.com/VlcekM/MeitouClient) (not for the original Kenshi) that reworks production and jobs.
 
-- **Production screen** with every machine you own: recipes in priority order, made without end, up to a stock, or a set number of times. Drag recipes to reorder them, or copy a whole queue to another machine.
+- **Production screen** with every machine you own, found by its name or by what it can make: recipes in priority order, made without end, up to a stock, or a set number of times. Drag recipes to reorder them, or copy a whole queue to another machine.
 - **Limits per recipe**: lowest and highest skill, or a single worker.
 - **Job settings**: pause, groups, stock limit, farthest distance.
 - **Work priorities** per character, listed by squad with everyone's skill levels, used when its own jobs have nothing to do. One button sets everyone up by skill.
