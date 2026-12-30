@@ -20,12 +20,23 @@ static class JobNames
     }
 
     /// <summary>
+    /// The text of <paramref name="job"/>.
+    /// </summary>
+    public static string Of(WorldSnapshot snapshot, JobRef job) =>
+        Of(snapshot, (job.Site.Length > 0 ? new PermaJob(job.Type, job.Site) : PermaJob.Untargeted(job.Type)) with { Character = job.Target });
+
+    /// <summary>
+    /// The name of the building at <paramref name="site"/>; null when the snapshot does not hold it.
+    /// </summary>
+    public static string? SiteOf(WorldSnapshot snapshot, string site) =>
+        snapshot.Buildings.FirstOrDefault(b => b.Id == site) is { } building ? building.CustomName ?? Loc.Tr(building.Name) : null;
+
+    /// <summary>
     /// The name of the job's building or character; null when it has none or the snapshot does not hold it.
     /// </summary>
     static string? TargetOf(WorldSnapshot snapshot, PermaJob job)
     {
-        if (job.Site is { } site && snapshot.Buildings.FirstOrDefault(b => b.Id == site) is { } building)
-            return building.CustomName ?? Loc.Tr(building.Name);
+        if (job.Site is { } site && SiteOf(snapshot, site) is { } building) return building;
 
         return !job.Character.IsNone && PermaJobs.PerTarget(job.Type)
             ? snapshot.Characters.FirstOrDefault(c => c.Id == job.Character)?.Name

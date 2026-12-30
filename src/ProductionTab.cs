@@ -4,9 +4,11 @@ using Meitou.Data.Gameplay.Bodies;
 using Meitou.Data.Ui;
 using Meitou.Game;
 using Meitou.Game.Editor;
+using Meitou.Game.Host.Input;
 using Meitou.Game.Ui;
 using Meitou.Game.Ui.Hud;
 using Meitou.Game.Ui.Kit;
+using Meitou.Modding;
 using Meitou.Simulation;
 using Meitou.Simulation.Production;
 
@@ -76,13 +78,21 @@ sealed class ProductionTab
 
     string _recipeSearch = "";
 
-    static readonly string[] Pages = ["Machines", "Priorities"];
-
     /// <summary>
-    /// The work priorities, and whether they show in place of the machines.
+    /// The pages of the screen, in the order of its switch.
     /// </summary>
+    enum Page
+    {
+        Machines,
+        Priorities,
+        Crew,
+    }
+
+    static readonly string[] Pages = ["Machines", "Priorities", "Crew"];
+
     readonly PriorityScreen _priorities = new();
-    bool _onPriorities;
+    readonly CrewScreen _crew = new();
+    Page _page;
 
     /// <summary>
     /// The machine chosen, by its building.
@@ -123,6 +133,7 @@ sealed class ProductionTab
     {
         if (canvas.Input.EditingId == MachineSearchId || canvas.Input.EditingId == RecipeSearchId) canvas.Input.CancelEdit();
         PriorityScreen.Leave(canvas);
+        CrewScreen.Leave(canvas);
     }
 
     /// <summary>
@@ -131,13 +142,53 @@ sealed class ProductionTab
     public void Choose(string site)
     {
         _site = site;
-        _onPriorities = false;
+        _page = Page.Machines;
     }
 
     /// <summary>
     /// Shows the work priorities the next time the screen is drawn.
     /// </summary>
-    public void ChoosePriorities() => _onPriorities = true;
+    public void ChoosePriorities() => _page = Page.Priorities;
+
+    /// <summary>
+    /// Adds the buttons that open and close the priorities and the machine list to the command dock's column of windows, which is narrow and shows
+    /// only two buttons of mods, and Ctrl+K for the crew.
+    /// </summary>
+    public void AddButtons(ModContext context)
+    {
+        AddButton(context, "priorities", Text.Of("Prio"), Text.Of("Work priorities of all characters"), Page.Priorities);
+        AddButton(context, "machines", Text.Of("Mach"), Text.Of("All machines and what they make"), Page.Machines);
+        context.AddKeyAction("crew", "Job Manager: crew", _ => Toggle(context, Page.Crew), Binding.Of(Key.K).With(KeyModifiers.Ctrl));
+    }
+
+    void AddButton(ModContext context, string id, string label, string tooltip, Page page) =>
+        context.MeitouUi.AddNavButton(id, label, _ => IsShown(context) && _page == page, _ => Toggle(context, page), tooltip);
+
+    void Toggle(ModContext context, Page page)
+    {
+        if (IsShown(context) && _page == page)
+        {
+            Player(context)!.FaithfulScreens.Close("overview");
+            return;
+        }
+
+        _page = page;
+        context.Interface.OpenScreen(ModScreen.Overview, new(Tab: Tab));
+    }
+
+    static bool IsShown(ModContext context) =>
+        Player(context) is { } player && player.FaithfulScreens.IsOpen("overview") && player.FaithfulScreens.GetTab("overview", "TabsMain") == Tab;
+
+    /// <summary>
+    /// The game's interface behind the mods' one.
+    /// </summary>
+    static PlayerInterface? Player(ModContext context)
+    {
+        object? host = context.Interface._hub._host;
+        var field = host is null ? null : AccessTools.GetDeclaredFields(host.GetType()).Find(f => f.FieldType == typeof(PlayerInterface));
+
+        return field?.GetValue(host) as PlayerInterface;
+    }
 
     #endregion
 
@@ -153,13 +204,14 @@ sealed class ProductionTab
         }
 
         float bar = 24f * s;
-        bool priorities = canvas.SegmentedSwitch(PageId, new(r.X, r.Y, 260f * s, bar), Pages, _onPriorities ? 1 : 0) == 1;
-        if (priorities != _onPriorities) Leave(canvas);
-        _onPriorities = priorities;
+        var page = (Page)canvas.SegmentedSwitch(PageId, new(r.X, r.Y, 390f * s, bar), Pages, (int)_page);
+        if (page != _page) Leave(canvas);
+        _page = page;
         r = new(r.X, r.Y + bar + 9f * s, r.Width, r.Height - bar - 9f * s);
-        if (_onPriorities)
+        if (_page != Page.Machines)
         {
-            _priorities.Draw(canvas, player, r, s);
+            if (_page == Page.Priorities) _priorities.Draw(canvas, player, r, s);
+            else _crew.Draw(canvas, player, r, s);
             return;
         }
 

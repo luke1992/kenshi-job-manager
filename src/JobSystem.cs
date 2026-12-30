@@ -410,6 +410,18 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     }
 
     /// <summary>
+    /// How each kind of work the character has a priority on stands for it now, first to last; empty for one without priorities. Serial phases only.
+    /// </summary>
+    public IReadOnlyList<WorkView> Explain(World world, int slot, CharacterCold cold)
+    {
+        if (_stock is null || !_workers.TryGetValue(cold.LastingId.Value, out var worker) || !worker.Prioritised || DecisionSystem.Down(cold)) return [];
+
+        return new Fallback(world, _stock, Sent(world), WouldFit, (machine, kind) => AbleAt(world, machine, kind))
+            .Explain(slot, cold, worker, KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold)))),
+                machine => machine.Output is { } output && _orders.Holds(machine.Site, output.Recipe.Item));
+    }
+
+    /// <summary>
     /// How many characters could work at the machine as things are set: those with a priority on its kind of work whom its limits let.
     /// </summary>
     int AbleAt(World world, Machine machine, WorkKind kind)

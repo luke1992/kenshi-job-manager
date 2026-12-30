@@ -230,11 +230,81 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
 
             // One the player gave too is the player's to run: it may be paused.
             if (Listed(cold, job)) continue;
-            if (CanStart(slot, cold, job)) return job;
+            if (Ask(slot, cold, job).Can) return job;
         }
 
         return null;
     }
+
+    #region For the crew page
+
+    /// <summary>
+    /// How each kind with a priority stands for the character, in the order they are looked at. <paramref name="held"/> tells a machine that is to make no more.
+    /// </summary>
+    public IReadOnlyList<WorkView> Explain(int slot, CharacterCold cold, Worker worker, JobRule[] kinds, Func<Machine, bool> held)
+    {
+        int at = ReservedJob.IndexIn(cold);
+        var job = at >= 0 ? cold.Jobs[at] : null;
+        var now = job is null ? null : WorkKinds.Of(world, job);
+
+        return [.. WorkKinds.Order.Where(k => worker.Priorities[(int)k] > 0).OrderBy(k => worker.Priorities[(int)k])
+            .Select(k => k == now ? new WorkView(k, WorkState.Ready, job!.Site ?? "", default) : Standing(slot, cold, k, kinds[(int)k], held))];
+    }
+
+    /// <summary>
+    /// The first job of <paramref name="kind"/> the character could start, best first as they are picked, or the cause closest to one.
+    /// </summary>
+    WorkView Standing(int slot, CharacterCold cold, WorkKind kind, JobRule rule, Func<Machine, bool> held)
+    {
+        var worst = new WorkView(kind, WorkKinds.Untargeted(kind).Count > 0 ? WorkState.Nothing : WorkState.NoStation, "", default);
+        foreach (var type in WorkKinds.Untargeted(kind))
+            if (Judge(PermaJob.Untargeted(type)) is { State: WorkState.Ready } ready) return ready;
+
+        var from = world.Characters.Next[slot].Position;
+        var stations = world.Machines.All.Where(m => WorkKinds.JobsAt(m.Data, kind).Length > 0)
+            .Select(m => (Machine: m, Site: world.Buildings.Find(m.Site)!)).Where(m => m.Site is { Complete: true } && Owns(world, cold, m.Site.Owner))
+            .Select(m => (m.Machine, Level: LevelAt(cold, m.Machine), Far: Vector3.DistanceSquared(m.Site.Position, from)));
+        foreach (var (machine, _, far) in stations.OrderByDescending(m => m.Level).ThenBy(m => m.Far))
+        {
+            var early = held(machine) && kind != WorkKind.Hauling ? WorkState.Held : Shut(cold, machine, kind, rule, far);
+            if (early is { } state) Keep(new(kind, state, machine.Site, default));
+            else
+                foreach (var type in WorkKinds.JobsAt(machine.Data, kind))
+                    if (Judge(new PermaJob(type, machine.Site)) is { State: WorkState.Ready } ready) return ready;
+        }
+
+        return worst;
+
+        WorkView Judge(PermaJob job)
+        {
+            var check = Allowed(job, rule) ? Ask(slot, cold, job) : default;
+            var state = !Allowed(job, rule) ? WorkState.NoRoom : check.Can ? WorkState.Ready : check.Stuck.Shown ? WorkState.Stuck : WorkState.Nothing;
+
+            return Keep(new(kind, state, job.Site ?? "", check.Stuck));
+        }
+
+        WorkView Keep(WorkView view)
+        {
+            if (view.State > worst.State) worst = view;
+
+            return view;
+        }
+    }
+
+    /// <summary>
+    /// What keeps the character from the machine before the game is asked; null for nothing.
+    /// </summary>
+    WorkState? Shut(CharacterCold cold, Machine machine, WorkKind kind, JobRule rule, float distanceSquared)
+    {
+        if (distanceSquared >= ProductionSystem.JobRangeSq || rule.Reach > 0 && distanceSquared > (float)rule.Reach * rule.Reach) return WorkState.TooFar;
+        if (kind is WorkKind.Hauling or WorkKind.Corpses) return null;
+        if (sent.GetValueOrDefault(machine.Site) >= machine.Data.MaxOperators) return WorkState.Staffed;
+        if (Trained(cold, machine.Site)) return WorkState.Trained;
+
+        return wouldFit(machine, cold) ? null : WorkState.Limits;
+    }
+
+    #endregion
 
     IEnumerable<Candidate> Candidates(int slot, CharacterCold cold, WorkKind kind)
     {
@@ -281,17 +351,17 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
     }
 
     /// <summary>
-    /// Asks the game whether the character could start <paramref name="job"/> now, with the job, and the one that finishes it, on its
+    /// Asks the game whether the character could start <paramref name="job"/> now and what keeps it from it, with the job, and the one that finishes it, on its
     /// list only for the question.
     /// </summary>
-    bool CanStart(int slot, CharacterCold cold, PermaJob job)
+    DecisionCheck Ask(int slot, CharacterCold cold, PermaJob job)
     {
         int at = cold.Jobs.Count;
         cold.Jobs.Add(job);
         if (WorkKinds.CompanionOf(job.Type) is { } companion) cold.Jobs.Add(PermaJob.Untargeted(companion));
         try
         {
-            return world.Decisions.JobCheck(world, slot, at).Can;
+            return world.Decisions.JobCheck(world, slot, at);
         }
         finally
         {

@@ -6,8 +6,9 @@ A code mod for [MeitouClient](https://github.com/VlcekM/MeitouClient) (not for t
 - **Limits per recipe**: lowest and highest skill, or a single worker.
 - **Job settings**: pause, groups, stock limit, farthest distance.
 - **Work priorities** per character, listed by squad with everyone's skill levels, used when its own jobs have nothing to do. One button sets everyone up by skill.
+- **Crew page**: what every character does now, what comes next, and why the idle ones have nothing to do. Open it with **Ctrl+K**.
 
-Open it from the overview's Crafting tab, the **Job manager** button by the job list, or **Ctrl+J**.
+Open it with the **PRIO** and **MACH** buttons at the bottom right, from the overview's Crafting tab, the **Job manager** button by the job list, or **Ctrl+J**.
 
 ## Install
 

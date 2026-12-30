@@ -12,6 +12,7 @@ public sealed class JobManagerMod : IMod
     public void Initialize(ModContext context)
     {
         context.AddSystem("jobs", _ => new JobSystem(), SystemAnchor.End);
+        context.AddSystem("crew", _ => new CrewSystem(), SystemAnchor.End);
         context.RegisterCommand("set-jobs", new SetJobsCodec(), (world, command) => Seats.May(world, command, command.Character));
         context.RegisterCommand("set-priority", new SetPriorityCodec(), (world, command) => Seats.May(world, command, command.Character));
         context.RegisterCommand("set-kind", new SetKindCodec(), (world, command) => world.Players.SeatOf(command) is not null);
@@ -21,12 +22,14 @@ public sealed class JobManagerMod : IMod
         ReservedJob.Hide(context.Harmony);
         ProductionCount.Watch(context.Harmony);
         context.RegisterSnapshotExtra("workers", new WorkersViewCodec());
+        context.RegisterSnapshotExtra("crew", new CrewViewCodec());
 
         var production = new ProductionTab();
         var priorities = new PriorityWindow(context, production);
         priorities.Register();
         new JobWindow(context, priorities).Register();
         ProductionTab.Replace(context.Harmony, production);
+        production.AddButtons(context);
         context.AddUi(new MachinePanel(context, production));
     }
 }
