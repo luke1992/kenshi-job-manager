@@ -47,7 +47,8 @@ static class WorkKinds
     ];
 
     /// <summary>
-    /// The kinds that are a place to work at. Those a character gives the same priority are one to it: it goes where the fewest others could.
+    /// The kinds that are a place to work at. Those a character gives the same priority are one to it: it goes where it is best, and among
+    /// equals where the fewest others could.
     /// </summary>
     public static readonly WorkKind[] Stations =
         [WorkKind.Turrets, WorkKind.Farming, WorkKind.Mining, WorkKind.Production, WorkKind.Crafting, WorkKind.Research];

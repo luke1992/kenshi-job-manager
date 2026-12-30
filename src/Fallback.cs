@@ -10,8 +10,8 @@ namespace JobManager;
 
 /// <summary>
 /// Finds work by priority for a character whose own jobs leave it free: the first kind of work, by priority and then in the order of
-/// <see cref="WorkKinds.Order"/>, that has something to do now, at the building with the fewest workers sent, then the fewest who could work there,
-/// then the nearest. Serial phases only.
+/// <see cref="WorkKinds.Order"/>, that has something to do now, at the station whose skill the character is best at, then the building with the fewest
+/// workers sent, then the fewest who could work there, then the nearest. Serial phases only.
 /// </summary>
 sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string, int> sent, Func<Machine, CharacterCold, bool> wouldFit,
     Func<Machine, WorkKind, int> ableAt)
@@ -19,7 +19,19 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
     /// <summary>
     /// A job that may be given, with what it is ranked by within its kind.
     /// </summary>
-    readonly record struct Candidate(PermaJob Job, WorkKind Kind, int Sent, int Able, float DistanceSquared);
+    readonly record struct Candidate(PermaJob Job, WorkKind Kind, int Level, int Sent, int Able, float DistanceSquared)
+    {
+        /// <summary>
+        /// Whether it is worth leaving the station of <paramref name="here"/> for: nobody was sent to it, and the character is better at it, or as
+        /// good and fewer could work there.
+        /// </summary>
+        public bool Beats(Post here) => Sent == 0 && (Level > here.Level || Level == here.Level && Able < here.Able);
+    }
+
+    /// <summary>
+    /// The station a character is at: its whole level in the skill used there, and how many could work there.
+    /// </summary>
+    readonly record struct Post(int Level, int Able);
 
     /// <summary>
     /// How long after a load a body may still be linked to its carrier, in ticks.
@@ -72,7 +84,7 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
         {
             bool stays = now is { } kind && group.Contains(kind) && Allowed(cold.Jobs[at], kinds[(int)kind]) && !Trained(cold, cold.Jobs[at].Site)
                 && HeldRuns(slot, cold, at);
-            if (Pick(slot, cold, worker, group, kinds, stays ? AbleHere(cold.Jobs[at], now!.Value) : int.MaxValue) is not { } job)
+            if (Pick(slot, cold, worker, group, kinds, stays, stays ? PostOf(cold, cold.Jobs[at], now!.Value) : null) is not { } job)
             {
                 if (stays) return;
                 continue;
@@ -94,7 +106,7 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
     {
         foreach (var group in Ranked(worker))
             if (group[0] is WorkKind.Rescue or WorkKind.Corpses or WorkKind.Guard
-                && Pick(slot, cold, worker, group, kinds, int.MaxValue) is { } job && WorkKinds.MovesBodies(job.Type)) return job;
+                && Pick(slot, cold, worker, group, kinds, stays: false, here: null) is { } job && WorkKinds.MovesBodies(job.Type)) return job;
 
         return null;
     }
@@ -167,10 +179,16 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
             .OrderBy(g => g.Key.Priority).Select(g => g.ToArray());
 
     /// <summary>
-    /// How many could work at the station of <paramref name="job"/>: only one for fewer is worth leaving it for. 0 for a job at no station.
+    /// The station of <paramref name="job"/>; null for a job at none, which is not left for another of its kind.
     /// </summary>
-    int AbleHere(PermaJob job, WorkKind kind) =>
-        WorkKinds.Stations.Contains(kind) && job.Site is { } site && world.Machines.Find(site) is { } machine ? ableAt(machine, kind) : 0;
+    Post? PostOf(CharacterCold cold, PermaJob job, WorkKind kind) =>
+        WorkKinds.Stations.Contains(kind) && job.Site is { } site && world.Machines.Find(site) is { } machine
+            ? new(LevelAt(cold, machine), ableAt(machine, kind)) : null;
+
+    /// <summary>
+    /// The character's whole level in the machine's skill, 0 for one that uses none: levels that show alike count as equal.
+    /// </summary>
+    static int LevelAt(CharacterCold cold, Machine machine) => machine.Data.Stat > 0 ? WorkerLimits.LevelOf(cold, machine.Data.Stat) : 0;
 
     /// <summary>
     /// Whether one of the player's own jobs can run now, so the priorities wait.
@@ -191,17 +209,17 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
         && (CharacterTask)world.Characters.Next[slot].Task == CharacterTask.Haul && cold.HaulItem is null && cold.HaulFetch is null;
 
     /// <summary>
-    /// The best job of <paramref name="group"/> that can start now; null for none. With work under way that <paramref name="fewerThan"/> characters
-    /// could do, only a station nobody was sent to and that fewer could work at: someone else can take this one over, not that one.
+    /// The best job of <paramref name="group"/> that can start now; null for none. A character that <paramref name="stays"/>, having work of
+    /// the group, leaves only the station it is at, <paramref name="here"/>, and only for a better one.
     /// </summary>
-    PermaJob? Pick(int slot, CharacterCold cold, Worker worker, WorkKind[] group, JobRule[] kinds, int fewerThan)
+    PermaJob? Pick(int slot, CharacterCold cold, Worker worker, WorkKind[] group, JobRule[] kinds, bool stays, Post? here)
     {
-        if (fewerThan == 0) return null;
+        if (stays && here is null) return null;
 
-        foreach (var candidate in group.SelectMany(kind => Candidates(slot, cold, kind)).OrderBy(c => c.Sent).ThenBy(c => c.Able)
+        foreach (var candidate in group.SelectMany(kind => Candidates(slot, cold, kind)).OrderByDescending(c => c.Level).ThenBy(c => c.Sent).ThenBy(c => c.Able)
             .ThenBy(c => c.DistanceSquared).ThenBy(c => c.Job.Site, StringComparer.Ordinal).ThenBy(c => (int)c.Job.Type))
         {
-            if (fewerThan != int.MaxValue && (candidate.Sent > 0 || candidate.Able >= fewerThan)) return null;
+            if (here is { } post && !candidate.Beats(post)) continue;
 
             var job = candidate.Job;
             var rule = kinds[(int)candidate.Kind];
@@ -220,7 +238,7 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
 
     IEnumerable<Candidate> Candidates(int slot, CharacterCold cold, WorkKind kind)
     {
-        foreach (var type in WorkKinds.Untargeted(kind)) yield return new(PermaJob.Untargeted(type), kind, 0, 0, 0);
+        foreach (var type in WorkKinds.Untargeted(kind)) yield return new(PermaJob.Untargeted(type), kind, 0, 0, 0, 0);
 
         var from = world.Characters.Next[slot].Position;
         foreach (var machine in world.Machines.All)
@@ -236,8 +254,8 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
             bool operated = kind is not (WorkKind.Hauling or WorkKind.Corpses);
             if (operated && (others >= machine.Data.MaxOperators || !wouldFit(machine, cold) || Trained(cold, machine.Site))) continue;
 
-            int able = WorkKinds.Stations.Contains(kind) ? ableAt(machine, kind) : 0;
-            foreach (var type in types) yield return new(new PermaJob(type, machine.Site), kind, others, able, distance);
+            var (level, able) = WorkKinds.Stations.Contains(kind) ? (LevelAt(cold, machine), ableAt(machine, kind)) : (0, 0);
+            foreach (var type in types) yield return new(new PermaJob(type, machine.Site), kind, level, others, able, distance);
         }
     }
 
