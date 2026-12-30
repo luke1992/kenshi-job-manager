@@ -31,6 +31,12 @@ sealed class PriorityWindow(ModContext context)
     int _page;
 
     /// <summary>
+    /// Every character with jobs of its own, with how many, and whether taking them all off waits for a second click.
+    /// </summary>
+    (CharacterId Character, int Jobs)[] _listed = [];
+    bool _sure;
+
+    /// <summary>
     /// The kind whose settings are open, and those settings as last drawn.
     /// </summary>
     WorkKind? _kind;
@@ -52,21 +58,25 @@ sealed class PriorityWindow(ModContext context)
     /// <summary>
     /// Opens this window in place of the jobs window: the game opens every window in the middle, so two would cover each other.
     /// </summary>
-    public void Open() => context.Swap(JobWindow.WindowId, WindowId);
+    public void Open()
+    {
+        _sure = false;
+        context.Swap(JobWindow.WindowId, WindowId);
+    }
 
     static string Layout()
     {
-        const float height = 0.047f, step = 0.053f, top = 0.14f, name = 0.17f, cell = 0.0885f;
-        var layout = new WindowLayout(0.52f, 0.6f);
+        const float height = 0.047f, step = 0.053f, top = 0.14f, name = 0.115f, cell = 0.0605f;
+        var layout = new WindowLayout(0.76f, 0.6f);
         layout.Label("Help", 0.02f, 0.01f, 0.82f, height);
         layout.Button("Jobs", 0.86f, 0.01f, 0.12f, height);
         for (int kind = 0; kind < WorkKinds.Count; kind++)
-            layout.Button("Kind" + kind, 0.02f + name + kind * cell, 0.075f, cell - 0.004f, height);
+            layout.Button("Kind" + (int)WorkKinds.Order[kind], 0.02f + name + kind * cell, 0.075f, cell - 0.004f, height);
         for (int row = 0; row < Rows; row++)
         {
             layout.Label("Who" + row, 0.02f, top + row * step, name, height);
             for (int kind = 0; kind < WorkKinds.Count; kind++)
-                layout.Button($"Cell{row}_{kind}", 0.02f + name + kind * cell, top + row * step, cell - 0.004f, height);
+                layout.Button($"Cell{row}_{(int)WorkKinds.Order[kind]}", 0.02f + name + kind * cell, top + row * step, cell - 0.004f, height);
         }
 
         const float panel = top + Rows * step + 0.01f;
@@ -75,6 +85,7 @@ sealed class PriorityWindow(ModContext context)
         layout.Setting("Reach", panel + 2 * step, height);
 
         const float footer = panel + 3.2f * step;
+        layout.Button("ClearAll", 0.02f, footer, 0.4f, height);
         layout.Button("Previous", 0.72f, footer, 0.07f, height);
         layout.Label("Page", 0.8f, footer, 0.1f, height, "Center");
         layout.Button("Next", 0.91f, footer, 0.07f, height);
@@ -92,6 +103,7 @@ sealed class PriorityWindow(ModContext context)
         _page = Math.Clamp(_page, 0, pages - 1);
         var page = all.Skip(_page * Rows).Take(Rows).ToArray();
         _characters = [.. page.Select(c => c.Id)];
+        _listed = [.. all.Where(c => c.Jobs.Count > 0).Select(c => (c.Id, c.Jobs.Count))];
 
         bind.Label("Root", Text.Of("WORK PRIORITIES"));
         bind.Label("Help", Text.Of("With no jobs of their own to do, they work by priority: 1 first, 4 last, - never."));
@@ -108,6 +120,9 @@ sealed class PriorityWindow(ModContext context)
         }
 
         BindKind(bind, all.FirstOrDefault()?.Faction ?? -1);
+        bind.Button("ClearAll", "clear", _listed.Length == 0 ? null
+            : _sure ? Text.Of("Sure? Removes {1} jobs of {2} characters", _listed.Sum(l => l.Jobs), _listed.Length)
+            : Text.Of("Remove everyone's own jobs"));
         bind.Button("Previous", "page:-1", pages > 1 ? "<" : null);
         bind.Button("Next", "page:1", pages > 1 ? ">" : null);
         bind.Label("Page", pages > 1 ? $"{_page + 1} / {pages}" : null);
@@ -122,7 +137,7 @@ sealed class PriorityWindow(ModContext context)
             ? kinds.Rules[(int)picked]
             : default;
         bool goods = _kind is WorkKind.Farming or WorkKind.Mining or WorkKind.Production or WorkKind.Crafting or WorkKind.Hauling;
-        bool target = _kind is not (null or WorkKind.Medic or WorkKind.Engineer);
+        bool target = _kind is not (null or WorkKind.Medic or WorkKind.Engineer or WorkKind.Rescue or WorkKind.Loot or WorkKind.Guard);
 
         bind.Label("Picked", _kind is not { } kind ? Text.Of("Click a kind of work to set its limits")
             : target ? Text.Of("{1}, for everyone:", Name(kind))
@@ -134,10 +149,18 @@ sealed class PriorityWindow(ModContext context)
 
     void Act(string action)
     {
+        bool sure = _sure;
+        _sure = false;
         switch (action.Split(':'))
         {
             case ["jobs"]:
                 context.Swap(WindowId, JobWindow.WindowId);
+                break;
+            case ["clear"] when !sure:
+                _sure = true;
+                break;
+            case ["clear"]:
+                foreach (var (character, jobs) in _listed) context.RemoveJobs(character, jobs);
                 break;
             case ["kind", var picked]:
                 var clicked = (WorkKind)WindowFill.Number(picked);
@@ -164,10 +187,15 @@ sealed class PriorityWindow(ModContext context)
         WorkKind.Engineer => Text.Of("Engineer"),
         WorkKind.Turrets => Text.Of("Turrets"),
         WorkKind.Farming => Text.Of("Farming"),
-        WorkKind.Mining => Text.Of("Mines, wells"),
+        WorkKind.Mining => Text.Of("Mining"),
         WorkKind.Production => Text.Of("Production"),
         WorkKind.Crafting => Text.Of("Crafting"),
         WorkKind.Research => Text.Of("Research"),
+        WorkKind.Rescue => Text.Of("Rescue"),
+        WorkKind.Corpses => Text.Of("Corpses"),
+        WorkKind.Loot => Text.Of("Loot"),
+        WorkKind.Train => Text.Of("Train"),
+        WorkKind.Guard => Text.Of("Guard"),
         _ => Text.Of("Hauling"),
     };
 }

@@ -7,7 +7,7 @@ using Meitou.Simulation.Production;
 namespace JobManager;
 
 /// <summary>
-/// The kinds of work the priorities are set on. At the same priority the earlier one goes first.
+/// The kinds of work the priorities are set on. Saves hold them by number, so a new one goes to the end; <see cref="WorkKinds.Order"/> is their order.
 /// </summary>
 public enum WorkKind
 {
@@ -20,6 +20,11 @@ public enum WorkKind
     Crafting,
     Research,
     Hauling,
+    Rescue,
+    Corpses,
+    Loot,
+    Train,
+    Guard,
 }
 
 /// <summary>
@@ -30,7 +35,16 @@ static class WorkKinds
     /// <summary>
     /// How many there are.
     /// </summary>
-    public const int Count = 9;
+    public const int Count = 14;
+
+    /// <summary>
+    /// The order they are shown in; at the same priority the earlier one goes first.
+    /// </summary>
+    public static readonly WorkKind[] Order =
+    [
+        WorkKind.Guard, WorkKind.Medic, WorkKind.Rescue, WorkKind.Engineer, WorkKind.Turrets, WorkKind.Farming, WorkKind.Mining, WorkKind.Production,
+        WorkKind.Crafting, WorkKind.Research, WorkKind.Hauling, WorkKind.Loot, WorkKind.Corpses, WorkKind.Train,
+    ];
 
     /// <summary>
     /// The jobs without a building that Medic is.
@@ -38,7 +52,17 @@ static class WorkKinds
     static readonly TaskType[] MedicJobs = [TaskType.JobMedic, TaskType.SplintJob, TaskType.JobRepairRobot];
 
     /// <summary>
-    /// The kind of <paramref name="job"/>; null for one the priorities leave alone (guarding, following, training and the like).
+    /// The jobs Rescue is: fetching someone, and laying down one already on the shoulder.
+    /// </summary>
+    static readonly TaskType[] RescueJobs = [TaskType.FindAndRescueIfTheresBeds, TaskType.FindBedAndPutIn];
+
+    /// <summary>
+    /// The jobs Guard is: attacking enemies in sight, then carrying the ones knocked out from its home and from the town.
+    /// </summary>
+    static readonly TaskType[] GuardJobs = [TaskType.AttackEnemies, TaskType.PickupIntruders, TaskType.PickupIntrudersTown];
+
+    /// <summary>
+    /// The kind of <paramref name="job"/>; null for one the priorities leave alone (following and the like).
     /// </summary>
     public static WorkKind? Of(World world, PermaJob job) => job.Type switch
     {
@@ -46,6 +70,11 @@ static class WorkKinds
         TaskType.JobBuilder => WorkKind.Engineer,
         TaskType.ManATurretPlayerJob => WorkKind.Turrets,
         TaskType.OperateStorage or TaskType.OperateAutomaticMachinery => WorkKind.Hauling,
+        TaskType.FindAndRescueIfTheresBeds or TaskType.FindBedAndPutIn => WorkKind.Rescue,
+        TaskType.DeadGuysGoInThePot => WorkKind.Corpses,
+        TaskType.LootAnimalsJob => WorkKind.Loot,
+        TaskType.UseTrainingDummy => WorkKind.Train,
+        TaskType.AttackEnemies or TaskType.PickupIntruders or TaskType.PickupIntrudersTown => WorkKind.Guard,
         TaskType.OperateMachinery when job.Site is { } site && world.Machines.Find(site) is { } machine => Operated(machine.Data),
         _ => null,
     };
@@ -57,8 +86,29 @@ static class WorkKinds
     {
         WorkKind.Medic => MedicJobs,
         WorkKind.Engineer => [TaskType.JobBuilder],
+        WorkKind.Rescue => RescueJobs,
+        WorkKind.Loot => [TaskType.LootAnimalsJob],
+        WorkKind.Guard => GuardJobs,
         _ => [],
     };
+
+    /// <summary>
+    /// The job the game wants in the list beside <paramref name="type"/> to finish what that one starts; null for none.
+    /// </summary>
+    public static TaskType? CompanionOf(TaskType type) => type switch
+    {
+        TaskType.FindAndRescueIfTheresBeds => TaskType.FindBedAndPutIn,
+        TaskType.PickupIntruders => TaskType.TakeIntruderOutside,
+        TaskType.PickupIntrudersTown => TaskType.TakeIntruderOutsideTown,
+        _ => null,
+    };
+
+    /// <summary>
+    /// Whether a job of <paramref name="type"/> carries a body somewhere.
+    /// </summary>
+    public static bool MovesBodies(TaskType type) =>
+        type is TaskType.FindAndRescueIfTheresBeds or TaskType.FindBedAndPutIn or TaskType.DeadGuysGoInThePot or TaskType.PickupIntruders
+            or TaskType.PickupIntrudersTown;
 
     /// <summary>
     /// The jobs of <paramref name="kind"/> that a machine gives; none for a machine of another kind. An automatic one is emptied and filled.
@@ -66,6 +116,8 @@ static class WorkKinds
     public static TaskType[] JobsAt(MachineData data, WorkKind kind)
     {
         if (data.Function == ObjectRanges.TurretFunction) return kind == WorkKind.Turrets ? [TaskType.ManATurretPlayerJob] : [];
+        if (data.IsTraining) return kind == WorkKind.Train ? [TaskType.UseTrainingDummy] : [];
+        if (data.Function == TownBuildings.CorpseDisposalFunction) return kind == WorkKind.Corpses ? [TaskType.DeadGuysGoInThePot] : [];
         if (data.Operable && data.IsAutomatic)
             return kind == WorkKind.Hauling ? [TaskType.OperateAutomaticMachinery, TaskType.OperateStorage] : [];
         if (data.Operable) return Operated(data) == kind ? [TaskType.OperateMachinery] : [];

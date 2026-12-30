@@ -46,10 +46,10 @@ sealed class JobWindow(ModContext context, PriorityWindow priorities)
     int _page;
 
     /// <summary>
-    /// The job picked for its settings, and whether taking its group off the list waits for a second click.
+    /// The job picked for its settings, and the removal that waits for a second click: "group", "all" or none.
     /// </summary>
     JobRef? _picked;
-    bool _sure;
+    string? _sure;
 
     /// <summary>
     /// The groups folded into one line, by character. For this session only.
@@ -104,6 +104,7 @@ sealed class JobWindow(ModContext context, PriorityWindow priorities)
         const float footer = panel + 6.3f * step;
         layout.Button("PauseAll", 0.02f, footer, 0.2f, height);
         layout.Button("ResumeAll", 0.23f, footer, 0.2f, height);
+        layout.Button("ClearAll", 0.44f, footer, 0.25f, height);
         layout.Button("Previous", 0.72f, footer, 0.07f, height);
         layout.Label("Page", 0.8f, footer, 0.1f, height, "Center");
         layout.Button("Next", 0.91f, footer, 0.07f, height);
@@ -121,7 +122,7 @@ sealed class JobWindow(ModContext context, PriorityWindow priorities)
         {
             _page = 0;
             _picked = null;
-            _sure = false;
+            _sure = null;
         }
 
         Take(character);
@@ -142,6 +143,7 @@ sealed class JobWindow(ModContext context, PriorityWindow priorities)
 
         bind.Button("PauseAll", "all:1", paused < _jobs.Length ? Text.Of("Pause all") : null);
         bind.Button("ResumeAll", "all:0", paused > 0 ? Text.Of("Resume all") : null);
+        bind.Button("ClearAll", "clear", _jobs.Length == 0 ? null : _sure == "all" ? Text.Of("Sure? Removes {1}", _jobs.Length) : Text.Of("Remove all"));
         bind.Button("Previous", "page:-1", pages > 1 ? "<" : null);
         bind.Button("Next", "page:1", pages > 1 ? ">" : null);
         bind.Label("Page", pages > 1 ? $"{_page + 1} / {pages}" : null);
@@ -245,7 +247,7 @@ sealed class JobWindow(ModContext context, PriorityWindow priorities)
         bind.Button("GroupDown", "group:down", grouped ? Text.Of("Down") : null);
         bind.Button("GroupFold", "group:fold", grouped ? Text.Of("Fold") : null);
         bind.Button("GroupCopy", "group:copy", grouped ? Text.Of("Copy to all") : null);
-        bind.Button("GroupRemove", "group:remove", grouped ? _sure ? Text.Of("Sure?") : Text.Of("Remove") : null);
+        bind.Button("GroupRemove", "group:remove", grouped ? _sure == "group" ? Text.Of("Sure?") : Text.Of("Remove") : null);
     }
 
     /// <summary>
@@ -280,8 +282,8 @@ sealed class JobWindow(ModContext context, PriorityWindow priorities)
     /// </summary>
     void Act(string action)
     {
-        bool sure = _sure;
-        _sure = false;
+        string? sure = _sure;
+        _sure = null;
         switch (action.Split(':'))
         {
             case ["priorities"]:
@@ -300,8 +302,14 @@ sealed class JobWindow(ModContext context, PriorityWindow priorities)
                 var changed = Enum.Parse<JobSetting>(setting);
                 Send([picked], changed, WindowFill.Stepped(PickedRule(), changed, WindowFill.Number(by)));
                 break;
-            case ["group", "remove"] when !sure:
-                _sure = true;
+            case ["clear"] when sure != "all":
+                _sure = "all";
+                break;
+            case ["clear"]:
+                context.RemoveJobs(_character, _jobs.Length);
+                break;
+            case ["group", "remove"] when sure != "group":
+                _sure = "group";
                 break;
             case ["group", var what] when PickedRule() is { Group: > 0 } rule:
                 ActOnGroup(what, rule);

@@ -3,6 +3,8 @@ using System.Text;
 using Meitou.Data.Ui;
 using Meitou.Game.Ui;
 using Meitou.Modding;
+using Meitou.Simulation;
+using Meitou.Simulation.Production;
 
 namespace JobManager;
 
@@ -135,6 +137,15 @@ static class WindowFill
     {
         context.Interface.CloseWindow(from);
         context.Interface.OpenWindow(to);
+    }
+
+    /// <summary>
+    /// Takes a character's first <paramref name="count"/> jobs off its list, from the last, so the rows still to go keep their places. The place the
+    /// priorities fill comes after them and stays.
+    /// </summary>
+    public static void RemoveJobs(this ModContext context, CharacterId character, int count)
+    {
+        for (int i = count - 1; i >= 0; i--) context.Enqueue(new RemoveJob(character, i) { Tick = context.Tick });
     }
 
     /// <summary>

@@ -1,4 +1,11 @@
+using Meitou.Simulation;
+
 namespace JobManager;
+
+/// <summary>
+/// A job the priorities hold in the list: its type, its building ("" for none) and what it is there for.
+/// </summary>
+readonly record struct HeldJob(int Type, string Site, HeldRole Role);
 
 /// <summary>
 /// What is set on one character: a rule by job, the priorities, and, worked out from them, the jobs passed over now.
@@ -31,7 +38,23 @@ sealed class Worker
     public SavedJob? Doing { get; set; }
 
     /// <summary>
-    /// Whether <see cref="Doing"/> was just read from a save, so the list's job still wants its mark.
+    /// Every job the priorities hold in the game's list, <see cref="Doing"/> among them, for the save.
+    /// </summary>
+    public IReadOnlyList<HeldJob> Held { get; set; } = [];
+
+    /// <summary>
+    /// The body lifted by priority: only that one is carried on by priority, never one the player had it pick up.
+    /// </summary>
+    public CharacterId Lifted { get; set; } = CharacterId.None;
+
+    /// <summary>
+    /// After a load, the last tick at which the body on the shoulder is taken for the one lifted by priority: the game links the two a moment later.
+    /// 0 for none.
+    /// </summary>
+    public long ResumesUntil { get; set; }
+
+    /// <summary>
+    /// Whether <see cref="Held"/> was just read from a save, so the list's jobs still want their marks.
     /// </summary>
     public bool Loaded { get; set; }
 
@@ -43,7 +66,7 @@ sealed class Worker
     /// <summary>
     /// Whether nothing is set, so the character needs no entry.
     /// </summary>
-    public bool Empty => Rules.Count == 0 && !Prioritised && Doing is null;
+    public bool Empty => Rules.Count == 0 && !Prioritised && Doing is null && Held.Count == 0;
 
     /// <summary>
     /// The rule on <paramref name="job"/>.

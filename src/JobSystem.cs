@@ -17,7 +17,12 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// <summary>
     /// The version of the save data's layout.
     /// </summary>
-    const int SaveVersion = 6;
+    const int SaveVersion = 7;
+
+    /// <summary>
+    /// The layout before it, which held one job by priority without its role: still read.
+    /// </summary>
+    const int OneJobVersion = 6;
 
     /// <summary>
     /// Ticks between two looks at stocks, distances and new buildings: one second of game time.
@@ -109,8 +114,13 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         foreach (var id in world.Ordered(command, characters))
         {
             if (!world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { } cold) continue;
-            if (ReservedJob.IndexIn(cold) is >= 0 and var at && cold.Jobs[at].Type == type && (site is null || cold.Jobs[at].Site == site))
-                ReservedJob.Unmark(cold, at);
+            int at = cold.Jobs.FindIndex(j => ReservedJob.RoleOf(j) is not null && j.Type == type && (site is null || j.Site == site));
+            if (at < 0) continue;
+
+            // The job that finishes it comes with it, as when the game adds the two.
+            bool work = ReservedJob.RoleOf(cold.Jobs[at]) == HeldRole.Work;
+            ReservedJob.Unmark(cold, at);
+            if (work && ReservedJob.IndexIn(cold, HeldRole.Companion) is >= 0 and var companion) ReservedJob.Unmark(cold, companion);
         }
     }
 
@@ -250,6 +260,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         if (ask.Kind != GoalDesireKind.Job) return ask.Desire;
         if (!world.Characters.TryResolveNext(ask.Character, out int slot) || world.Characters.Cold(slot) is not { } cold) return ask.Desire;
         if (ask.Job < 0 || ask.Job >= cold.Jobs.Count) return ask.Desire;
+        var role = ReservedJob.RoleOf(cold.Jobs[ask.Job]);
+        if (role == HeldRole.Watch || role is null && Fallback.BringsBody(cold, ReservedJob.IndexIn(cold))) return 0;
         if (cold.Jobs[ask.Job] is { Type: Meitou.Data.Gameplay.Ai.TaskType.OperateMachinery, Site: { } site } && !Fits(world, site, cold)) return 0;
         if (!_workers.TryGetValue(cold.LastingId.Value, out var worker) || worker.Blocked.Count == 0) return ask.Desire;
 
@@ -326,6 +338,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             var before = worker.Doing;
             fallback.Look(slot, cold, worker, KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold)))));
             worker.Doing = ReservedJob.IndexIn(cold) is >= 0 and var at ? Saved(world, cold.Jobs[at]) : null;
+            worker.Held = [.. cold.Jobs.Select(j => (Job: j, Role: ReservedJob.RoleOf(j))).Where(h => h.Role is not null)
+                .Select(h => new HeldJob((int)h.Job.Type, h.Job.Site ?? "", h.Role!.Value))];
             if (worker.Doing == before) continue;
 
             // Whom a bench can count on changed, and so may its line.
@@ -353,16 +367,20 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     }
 
     /// <summary>
-    /// After a load: the job the priorities had given came back as one of the list's, and gets its mark again.
+    /// After a load: the jobs the priorities had given came back as the list's own, and get their marks again.
     /// </summary>
     static void Remember(CharacterCold cold, Worker worker)
     {
-        if (worker.Doing is not { } doing || ReservedJob.IndexIn(cold) >= 0) return;
+        if (!worker.Loaded) return;
 
-        int at = cold.Jobs.FindLastIndex(j => (int)j.Type == doing.Type && (j.Site ?? "") == doing.Site);
-        if (worker.Loaded && at >= 0) cold.Jobs[at] = ReservedJob.Mark(cold.Jobs[at]);
         worker.Loaded = false;
-        if (at < 0) worker.Doing = null;
+        foreach (var held in worker.Held)
+        {
+            int at = cold.Jobs.FindLastIndex(j => (int)j.Type == held.Type && (j.Site ?? "") == held.Site && ReservedJob.RoleOf(j) is null);
+            if (at >= 0) cold.Jobs[at] = ReservedJob.Mark(cold.Jobs[at], held.Role);
+        }
+
+        if (ReservedJob.IndexIn(cold) < 0) worker.Doing = null;
     }
 
     /// <summary>
@@ -373,8 +391,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         // After a load a follow job may not have found its character yet: nothing of this list is forgotten until it has.
         if (cold.Jobs.Any(j => PermaJobs.Follows(j.Type) && (j.Character.IsNone || LastingIdOf(world, j.Character) == 0))) return;
 
-        int reserved = ReservedJob.IndexIn(cold);
-        var listed = cold.Jobs.Where((_, i) => i != reserved).Select(j => Saved(world, j)).ToHashSet();
+        var listed = cold.Jobs.Where(j => ReservedJob.RoleOf(j) is null).Select(j => Saved(world, j)).ToHashSet();
         foreach (var job in worker.Rules.Keys.ToArray())
             if (!listed.Contains(job)) worker.Rules.Remove(job);
     }
@@ -504,10 +521,13 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
                 rule.Write(writer);
             }
 
-            writer.Write(worker.Doing is not null);
-            if (worker.Doing is not { } doing) continue;
-            writer.Write(doing.Type);
-            writer.Write(doing.Site);
+            writer.Write((byte)worker.Held.Count);
+            foreach (var held in worker.Held)
+            {
+                writer.Write(held.Type);
+                writer.Write(held.Site);
+                writer.Write((byte)held.Role);
+            }
         }
 
         writer.Write(_kinds.Count);
@@ -527,7 +547,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     {
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         int version = reader.ReadInt32();
-        if (version != SaveVersion) throw new InvalidDataException($"Job Manager save data of version {version}; this mod reads {SaveVersion}");
+        if (version is not (SaveVersion or OneJobVersion)) throw new InvalidDataException($"Job Manager save data of version {version}; this mod reads up to {SaveVersion}");
 
         _workers.Clear();
         _kinds.Clear();
@@ -544,9 +564,15 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
                 worker[job] = JobRule.Read(reader);
             }
 
-            if (!reader.ReadBoolean()) continue;
-            worker.Doing = new(reader.ReadInt32(), reader.ReadString(), 0);
-            worker.Loaded = true;
+            // The older layout's yes or no reads as a count of one or none.
+            var held = new HeldJob[reader.ReadByte()];
+            for (int h = 0; h < held.Length; h++)
+                held[h] = new(reader.ReadInt32(), reader.ReadString(), version == OneJobVersion ? HeldRole.Work : (HeldRole)reader.ReadByte());
+
+            worker.Held = held;
+            worker.Loaded = held.Length > 0;
+            if (held.Any(h => h.Role == HeldRole.Work && WorkKinds.MovesBodies((Meitou.Data.Gameplay.Ai.TaskType)h.Type))) worker.ResumesUntil = long.MaxValue;
+            if (held.FirstOrDefault(h => h.Role == HeldRole.Work) is { Site: not null } doing) worker.Doing = new(doing.Type, doing.Site, 0);
         }
 
         for (int left = reader.ReadInt32(); left > 0; left--)
