@@ -1,6 +1,7 @@
 using Meitou.Data.Gameplay.Ai;
 using Meitou.Simulation;
 using Meitou.Simulation.Network;
+using Meitou.Simulation.Production;
 
 namespace JobManager;
 
@@ -167,10 +168,16 @@ public readonly record struct LineView(Guid Id, string Recipe, MakeMode Mode, in
 public sealed record BenchView(string Site, IReadOnlyList<LineView> Lines);
 
 /// <summary>
+/// How much of each material the bench at <paramref name="Site"/> can use now, by item; one that is not there has none.
+/// </summary>
+public sealed record MaterialsView(string Site, IReadOnlyDictionary<string, float> Has);
+
+/// <summary>
 /// Everything set in the world, published for the windows.
 /// </summary>
 public sealed record WorkersView(IReadOnlyList<WorkerView> Workers, IReadOnlyList<KindsView> Kinds, IReadOnlyList<OrderView> Orders,
-    IReadOnlyList<BenchView> Benches, IReadOnlyList<StationView> Stations, IReadOnlyList<LevelsView> Levels)
+    IReadOnlyList<BenchView> Benches, IReadOnlyList<StationView> Stations, IReadOnlyList<LevelsView> Levels,
+    IReadOnlyList<MaterialsView> Materials)
 {
     /// <summary>
     /// What is set on <paramref name="character"/>; null for nothing.
@@ -197,6 +204,22 @@ public sealed record WorkersView(IReadOnlyList<WorkerView> Workers, IReadOnlyLis
     /// The skill the machine at <paramref name="site"/> uses; 0 for none.
     /// </summary>
     public int SkillOf(string site) => Stations.FirstOrDefault(s => s.Site == site).Stat;
+
+    /// <summary>
+    /// How many whole pieces of a recipe the bench at <paramref name="site"/> can make of what it can use now; null for one without materials.
+    /// </summary>
+    public int? Makes(string site, CraftOptionView option)
+    {
+        var has = Materials.FirstOrDefault(m => m.Site == site)?.Has;
+        float? makes = null;
+        for (int i = 0; i < Math.Min(option.Inputs.Count, option.IngredientRecords.Count); i++)
+        {
+            float each = option.Inputs[i].PerItem;
+            if (each > 0) makes = Math.Min(makes ?? float.MaxValue, ((has?.GetValueOrDefault(option.IngredientRecords[i]) ?? 0) + BenchLines.Trifle) / each);
+        }
+
+        return (int?)makes;
+    }
 
     /// <summary>
     /// The characters' levels in a skill; null when no machine uses it.
@@ -371,6 +394,18 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
                 writer.Write(level);
             }
         }
+
+        writer.Write(view.Materials.Count);
+        foreach (var bench in view.Materials)
+        {
+            writer.Write(bench.Site);
+            writer.Write(bench.Has.Count);
+            foreach (var (item, amount) in bench.Has)
+            {
+                writer.Write(item);
+                writer.Write(amount);
+            }
+        }
     }
 
     /// <inheritdoc/>
@@ -380,7 +415,16 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
                 r.ReadBoolean(), ReadLimits(r))),
             Wire.ReadList(reader, r => new BenchView(r.ReadString(), Wire.ReadList(r, ReadLine))),
             Wire.ReadList(reader, r => new StationView(r.ReadString(), r.ReadInt32(), (WorkKind)r.ReadByte())),
-            Wire.ReadList(reader, ReadLevels));
+            Wire.ReadList(reader, ReadLevels), Wire.ReadList(reader, ReadMaterials));
+
+    static MaterialsView ReadMaterials(BinaryReader reader)
+    {
+        string site = reader.ReadString();
+        var has = new Dictionary<string, float>();
+        foreach (var (item, amount) in Wire.ReadList(reader, r => (r.ReadString(), r.ReadSingle()))) has[item] = amount;
+
+        return new(site, has);
+    }
 
     static LevelsView ReadLevels(BinaryReader reader)
     {

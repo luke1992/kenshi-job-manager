@@ -271,8 +271,7 @@ sealed class ProductionTab
         if (progress > 0.005f) canvas.ProgressBar(Id(7, line, index), new(r.X + 3f * s, r.Y + r.Height - 5f * s, r.Width - 6f * s, 3f * s), progress);
 
         float x = r.X + 8f * s, top = r.Y + 4f * s, text = 22f * s;
-        if (product is not null && MeitouPanelHelpers.TryDrawItemIconHead(canvas, player, product.Record, product.Material, product.Colour,
-            new(x, top + 1f * s, 40f * s, 20f * s))) x += 46f * s;
+        x += DrawIcon(canvas, player, product, name, x, top + 1f * s, s);
 
         float stateWidth = canvas.Renderer.MeasureText(state.Text, 11.5f * s);
         canvas.DrawRightText(state.Text, new(r.X, top, r.Width - 8f * s, text), 11.5f * s, state.Colour);
@@ -401,6 +400,7 @@ sealed class ProductionTab
     {
         var well = Searched(canvas, Text.Of("Add a recipe"), RecipeSearchId, RecipeScrollId, ref _recipeSearch, r, s);
         var rows = options.Where(o => OverviewCraftTab.Matches(o, _recipeSearch)).ToList();
+        var view = player.Session.CurrentSnapshot.Extra<WorkersView>();
         bool full = machine.Craft!.Queue.Count >= ProductionSystem.MaxCraftQueue;
         if (rows.Count == 0) canvas.DrawCenteredText(options.Count == 0 ? Text.Of("No recipes researched") : Text.Of("No matches"), well, 12f * s, canvas.Tokens.GreyedBright);
 
@@ -411,12 +411,15 @@ sealed class ProductionTab
             var (clicked, _, _, face, ink) = canvas.ForgedButtonFrame(KitMotion.Id(Scope + 14, option.Key), row, disabled: why is not null, tooltip: why);
             string needs = string.Join(", ", option.Inputs.Select(n => Text.Of("{1} {2}", MathF.Round(n.PerItem, 1), n.Name)));
             float width = canvas.Renderer.MeasureText(needs, 11f * s);
-            canvas.DrawRightText(needs, new(face.X, face.Y, face.Width - 8f * s, face.Height), 11f * s, canvas.Tokens.GreyedBright);
+            float makesWidth = 100f * s;
+            if (view?.Makes(machine.Site, option) is { } makes)
+                canvas.DrawRightText(Text.Of("Can make {1}", makes), new(face.X, face.Y, face.Width - 8f * s, face.Height), 11f * s,
+                    makes > 0 ? canvas.Tokens.BrassLight : canvas.Tokens.GreyedBright);
+            canvas.DrawRightText(needs, new(face.X, face.Y, face.Width - 8f * s - makesWidth, face.Height), 11f * s, canvas.Tokens.GreyedBright);
 
             float x = face.X + 8f * s;
-            if (option.Product is { } product && MeitouPanelHelpers.TryDrawItemIconHead(canvas, player, product.Record, product.Material, product.Colour,
-                new(x, face.Y + 4f * s, 40f * s, 20f * s))) x += 46f * s;
-            DrawText(canvas, option.Name, new(x, face.Y, face.X + face.Width - width - 20f * s - x, face.Height), 0, 12f * s, ink);
+            x += DrawIcon(canvas, player, option.Product, option.Name, x, face.Y + 4f * s, s);
+            DrawText(canvas, option.Name, new(x, face.Y, face.X + face.Width - width - makesWidth - 20f * s - x, face.Height), 0, 12f * s, ink);
             if (clicked) player.Say(new QueueCraft(machine.Site, option.Key) { BillId = Guid.NewGuid(), Tick = player.Session.CommandTick });
         });
     }
@@ -465,6 +468,19 @@ sealed class ProductionTab
         canvas.Input.BlockedByWindow = blocked;
         canvas.Renderer.PopClip();
         canvas.Scrollbar(scrollId, well, content, inner.Height, insetRight: 3f, padY: 5f);
+    }
+
+    /// <summary>
+    /// Draws a product's icon, with the item's inventory tooltip under the pointer; answers the width it takes, 0 while there is no picture.
+    /// </summary>
+    static float DrawIcon(KitCanvas canvas, PlayerInterface player, InventoryItemView? product, string name, float x, float y, float s)
+    {
+        var box = new UiRect(x, y, 40f * s, 20f * s);
+        if (product is null || !MeitouPanelHelpers.TryDrawItemIconHead(canvas, player, product.Record, product.Material, product.Colour, box)) return 0;
+
+        canvas.Input.SetItemTooltip(box, name, product);
+
+        return 46f * s;
     }
 
     static void DrawText(KitCanvas canvas, string text, UiRect r, float inset, float size, Vector4 colour) =>

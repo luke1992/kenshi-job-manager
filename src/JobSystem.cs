@@ -545,6 +545,27 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             .Select(m => new StationView(m.Site, Math.Max(0, m.Data.Stat), WorkKinds.KindOf(m.Data)));
 
     /// <summary>
+    /// What the players' benches can use of the materials of their recipes, counted as for a line that misses some.
+    /// </summary>
+    static MaterialsView[] Materials(World world)
+    {
+        if (world.SystemOf<ProductionSystem>() is not { } production) return [];
+
+        var stock = new StockCheck(world);
+        var benches = new List<MaterialsView>();
+        foreach (var machine in world.Machines.All)
+        {
+            if (machine.Craft is null || world.Buildings.Find(machine.Site) is not { Complete: true } site || !world.Players.IsHuman(site.Owner)) continue;
+
+            var has = stock.Materials(machine);
+            var items = production.CraftOptions(world, machine.Site).SelectMany(o => o.IngredientRecords).Distinct();
+            benches.Add(new(machine.Site, items.Select(i => (Item: i, Has: has(i))).Where(i => i.Has > 0).ToDictionary(i => i.Item, i => i.Has)));
+        }
+
+        return [.. benches];
+    }
+
+    /// <summary>
     /// The levels, as the limits count them, of the players' characters in the skills <paramref name="stations"/> use.
     /// </summary>
     static LevelsView[] Levels(World world, StationView[] stations)
@@ -584,7 +605,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         StationView[] stations = [.. Stations(world)];
 
-        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations));
+        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations), Materials(world));
     }
 
     #endregion

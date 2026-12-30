@@ -14,7 +14,16 @@ sealed class StockCheck(World world)
     /// <summary>
     /// A storage with its building's owner and place.
     /// </summary>
-    readonly record struct Store(Machine Machine, Inventory Grid, int Owner, Vector3 Position);
+    sealed record Store(Machine Machine, Inventory Grid, int Owner, Vector3 Position)
+    {
+        Dictionary<string, int>? _loose;
+
+        /// <summary>
+        /// How many of each item the storage holds in its main grid.
+        /// </summary>
+        public Dictionary<string, int> Loose => _loose ??=
+            Grid.Items.Where(i => i.Section == "main").GroupBy(i => i.Record).ToDictionary(g => g.Key, g => g.Sum(i => i.Quantity));
+    }
 
     readonly List<Store> _stores = StoresOf(world);
     readonly Dictionary<(string Site, bool Haul, int Owner), (int Stock, bool Room)?> _known = [];
@@ -56,8 +65,21 @@ sealed class StockCheck(World world)
     public Func<string, float> Materials(Machine bench)
     {
         var known = new Dictionary<string, float>();
+        Inventory[]? bags = null;
+        Store[]? stores = null;
+        Machine[]? makers = null;
 
-        return item => known.TryGetValue(item, out float has) ? has : known[item] = InBench(bench, item) + Carried(bench.Site, item) + InReach(bench, item);
+        return item =>
+        {
+            if (known.TryGetValue(item, out float has)) return has;
+
+            bags ??= BagsFor(bench.Site);
+            stores ??= StoresFor(bench);
+            makers ??= MakersFor(bench);
+
+            return known[item] = InBench(bench, item) + bags.Sum(b => ProductionSystem.Carried(b, item).Sum(i => i.Quantity))
+                + stores.Sum(s => s.Loose.GetValueOrDefault(item)) + makers.Sum(m => Made(m, item));
+        };
     }
 
     static float InBench(Machine bench, string item)
@@ -73,44 +95,40 @@ sealed class StockCheck(World world)
         return has;
     }
 
-    int Carried(string site, string item)
+    /// <summary>
+    /// The inventories of those who work, or have a job, at <paramref name="site"/>.
+    /// </summary>
+    Inventory[] BagsFor(string site)
     {
-        int has = 0;
+        var bags = new List<Inventory>();
         for (int slot = 0; slot < world.Characters.HighWater; slot++)
-        {
-            if (world.Characters.Cold(slot) is not { Inventory: { } bag } cold) continue;
-            if (cold.OperateSite != site && !cold.Jobs.Exists(j => j.Site == site)) continue;
+            if (world.Characters.Cold(slot) is { Inventory: { } bag } cold && (cold.OperateSite == site || cold.Jobs.Exists(j => j.Site == site))) bags.Add(bag);
 
-            foreach (var held in ProductionSystem.Carried(bag, item)) has += held.Quantity;
-        }
-
-        return has;
+        return [.. bags];
     }
 
-    int InReach(Machine bench, string item)
+    /// <summary>
+    /// The storages the game hauls the bench's materials from; none without automatic hauling.
+    /// </summary>
+    Store[] StoresFor(Machine bench) => SourcesFor(bench) is not { } site ? []
+        : [.. _stores.Where(s => s.Owner == site.Owner && s.Machine.TakePriority != StoragePriority.Forbidden
+            && ProductionSystem.InSourceRange(s.Position, site.Position))];
+
+    /// <summary>
+    /// The machines whose goods the game hauls to the bench. It never takes a bench's materials from another building of its own kind.
+    /// </summary>
+    Machine[] MakersFor(Machine bench) => SourcesFor(bench) is not { } site ? []
+        : [.. world.Machines.Suppliers.Where(m => !m.Data.IsStorage && m.Data.Id != bench.Data.Id
+            && ProductionSystem.InSourceRange(m.Position, site.Position) && world.Buildings.Find(m.Site)?.Owner == site.Owner)];
+
+    (int Owner, Vector3 Position)? SourcesFor(Machine bench) =>
+        world.SystemOf<ProductionSystem>()?.Settings.AutoHaul == true && world.Buildings.Find(bench.Site) is { } site ? (site.Owner, site.Position) : null;
+
+    static int Made(Machine maker, string item)
     {
-        if (world.SystemOf<ProductionSystem>()?.Settings.AutoHaul != true || world.Buildings.Find(bench.Site) is not { } site) return 0;
-
-        int has = 0;
-        foreach (var store in _stores)
-        {
-            if (store.Owner != site.Owner || store.Machine.TakePriority == StoragePriority.Forbidden) continue;
-            if (!ProductionSystem.InSourceRange(store.Position, site.Position)) continue;
-
-            foreach (var held in store.Grid.Items)
-                if (held.Record == item && held.Section == "main") has += held.Quantity;
-        }
-
-        foreach (var maker in world.Machines.Suppliers)
-        {
-            // The game never takes a bench's materials from another building of its own kind.
-            if (maker.Data.IsStorage || maker.Data.Id == bench.Data.Id || !ProductionSystem.InSourceRange(maker.Position, site.Position)) continue;
-            if (world.Buildings.Find(maker.Site)?.Owner != site.Owner) continue;
-
-            if (maker.Output is { } output && output.Recipe.Item == item) has += output.Count;
-            foreach (var done in maker.Craft?.Done ?? [])
-                if (done.Record == item) has += done.Quantity;
-        }
+        int has = maker.Output is { } output && output.Recipe.Item == item ? output.Count : 0;
+        foreach (var done in maker.Craft?.Done ?? [])
+            if (done.Record == item) has += done.Quantity;
 
         return has;
     }

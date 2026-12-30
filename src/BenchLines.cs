@@ -51,7 +51,7 @@ sealed class BenchLines
     /// <summary>
     /// Part of a unit of material that does not count as missing.
     /// </summary>
-    const float Trifle = 0.001f;
+    public const float Trifle = 0.001f;
 
     /// <summary>
     /// Each bench's lines, first to last, by its building.
