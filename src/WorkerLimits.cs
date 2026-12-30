@@ -35,7 +35,7 @@ readonly record struct WorkerLimits(int Min, int Max, ulong Worker)
 
         int level = LevelOf(cold, stat);
 
-        return level >= Min && (Max == 0 || level <= Max);
+        return (Min == 0 || level >= Min) && (Max == 0 || level <= Max);
     }
 
     /// <summary>

@@ -41,7 +41,38 @@ sealed class ProductionTab
     /// </summary>
     static ProductionTab? s_shown;
 
+    /// <summary>
+    /// How a machine or a line stands, in the order the list by state goes.
+    /// </summary>
+    enum Stand
+    {
+        Problem,
+        Waiting,
+        Idle,
+        Working,
+    }
+
+    /// <summary>
+    /// The orders of the machine list.
+    /// </summary>
+    enum Sort
+    {
+        Type,
+        Name,
+        State,
+    }
+
+    static readonly Stand[] Stands = [Stand.Problem, Stand.Waiting, Stand.Idle, Stand.Working];
+
     string _machineSearch = "";
+
+    /// <summary>
+    /// What the machine list is narrowed to, null for all, and its order.
+    /// </summary>
+    WorkKind? _kind;
+    Stand? _stand;
+    Sort _sort;
+
     string _recipeSearch = "";
 
     /// <summary>
@@ -154,7 +185,11 @@ sealed class ProductionTab
 
     void DrawMachines(KitCanvas canvas, PlayerInterface player, List<MachineSnapshot> machines, UiRect r, float s)
     {
-        var well = Searched(canvas, Text.Of("Machines"), MachineSearchId, MachineScrollId, ref _machineSearch, r, s);
+        var view = player.Session.CurrentSnapshot.Extra<WorkersView>();
+        var marks = machines.ToDictionary(m => m.Site, m => MarkOf(m, view));
+        var well = Searched(canvas, Text.Of("Machines"), MachineSearchId, MachineScrollId, ref _machineSearch, r, s, 54f * s);
+        DrawFilters(canvas, machines, view, new(r.X, well.Y - 54f * s, r.Width, 54f * s), s);
+        machines = Narrowed(player, machines, view, marks);
         var rows = new List<(string? Header, MachineSnapshot? Machine)>();
         foreach (var group in Groups(player, machines))
         {
@@ -162,7 +197,7 @@ sealed class ProductionTab
             foreach (var machine in group.Stations) rows.Add((null, machine));
         }
 
-        var view = player.Session.CurrentSnapshot.Extra<WorkersView>();
+        if (rows.Count == 0) canvas.DrawCenteredText(Text.Of("No matches"), well, 12f * s, canvas.Tokens.GreyedBright);
         DrawList(canvas, MachineScrollId, well, rows.Count, 30f * s, 4f * s, s, (i, row) =>
         {
             if (rows[i].Machine is not { } machine)
@@ -172,9 +207,9 @@ sealed class ProductionTab
             }
 
             var (clicked, _, _, face, ink) = canvas.ForgedButtonFrame(KitMotion.Id(Scope + 6, machine.Site), row, selected: machine.Site == _site);
-            var (mark, colour) = MarkOf(canvas, machine, view);
+            var (mark, stand) = marks[machine.Site];
             float width = canvas.Renderer.MeasureText(mark, 10.5f * s);
-            canvas.DrawRightText(mark, new(face.X, face.Y, face.Width - 7f * s, face.Height), 10.5f * s, colour);
+            canvas.DrawRightText(mark, new(face.X, face.Y, face.Width - 7f * s, face.Height), 10.5f * s, ColourOf(canvas, stand));
             DrawText(canvas, player.Production.StationName(machine), new(face.X, face.Y, face.Width - width - 12f * s, face.Height), 8f * s, 12f * s, ink);
             if (!clicked) return;
 
@@ -182,6 +217,62 @@ sealed class ProductionTab
             canvas.Input.SetScroll(LineScrollId, 0);
         });
     }
+
+    /// <summary>
+    /// Draws what the machine list is narrowed to, kind of work and state, and its order under them.
+    /// </summary>
+    void DrawFilters(KitCanvas canvas, List<MachineSnapshot> machines, WorkersView? view, UiRect r, float s)
+    {
+        float gap = 4f * s, height = 23f * s, half = (r.Width - gap) / 2;
+        WorkKind[] kinds = [.. WorkKinds.Order.Where(k => machines.Exists(m => view?.KindOf(m.Site) == k))];
+        if (_kind is { } gone && !kinds.Contains(gone)) _kind = null;
+
+        void Pick(uint part, UiRect at, string[] names, int now, Action<int> set, string tooltip) =>
+            canvas.Dropdown(KitMotion.Id(Scope + part), at, names, now, pick =>
+            {
+                set(pick);
+                canvas.Input.SetScroll(MachineScrollId, 0);
+            }, tooltip: tooltip);
+
+        Pick(18, new(r.X, r.Y, half, height), [Text.Of("All types"), .. kinds.Select(PriorityWindow.Name)],
+            _kind is { } kind ? Array.IndexOf(kinds, kind) + 1 : 0, pick => _kind = pick == 0 ? null : kinds[pick - 1], Text.Of("Show one kind of work"));
+        Pick(19, new(r.X + half + gap, r.Y, half, height), [Text.Of("Any state"), .. Stands.Select(NameOf)],
+            _stand is { } stand ? Array.IndexOf(Stands, stand) + 1 : 0, pick => _stand = pick == 0 ? null : Stands[pick - 1], Text.Of("Show machines in one state"));
+        Pick(20, new(r.X, r.Y + height + gap, r.Width, height), [Text.Of("Sort by type"), Text.Of("Sort by name"), Text.Of("Sort by state")],
+            (int)_sort, pick => _sort = (Sort)pick, Text.Of("Order within each outpost"));
+    }
+
+    /// <summary>
+    /// The machines the filters leave, in the order chosen; <paramref name="machines"/> come by type.
+    /// </summary>
+    List<MachineSnapshot> Narrowed(PlayerInterface player, List<MachineSnapshot> machines, WorkersView? view,
+        Dictionary<string, (string Text, Stand Stand)> marks)
+    {
+        var left = machines.Where(m => (_kind is null || view?.KindOf(m.Site) == _kind) && (_stand is null || marks[m.Site].Stand == _stand));
+
+        return _sort switch
+        {
+            Sort.Name => [.. left.OrderBy(player.Production.StationName, StringComparer.CurrentCultureIgnoreCase)],
+            Sort.State => [.. left.OrderBy(m => marks[m.Site].Stand)],
+            _ => [.. left],
+        };
+    }
+
+    static string NameOf(Stand stand) => stand switch
+    {
+        Stand.Problem => Text.Of("Problem"),
+        Stand.Waiting => Text.Of("Not working"),
+        Stand.Idle => Text.Of("Nothing to do"),
+        _ => Text.Of("Working"),
+    };
+
+    static Vector4 ColourOf(KitCanvas canvas, Stand stand) => stand switch
+    {
+        Stand.Problem => canvas.Tokens.BadBright,
+        Stand.Waiting => canvas.Tokens.Main,
+        Stand.Idle => canvas.Tokens.GreyedBright,
+        _ => canvas.Tokens.BrassLight,
+    };
 
     /// <summary>
     /// The machines by outpost, the one the player is at first.
@@ -205,18 +296,18 @@ sealed class ProductionTab
     /// <summary>
     /// How a machine stands, for the list.
     /// </summary>
-    static (string Text, Vector4 Colour) MarkOf(KitCanvas canvas, MachineSnapshot machine, WorkersView? view)
+    static (string Text, Stand Stand) MarkOf(MachineSnapshot machine, WorkersView? view)
     {
-        if (machine.Craft is null) return StateOf(canvas, machine, view?.OrderOf(machine.Site, machine.Output!.Value.Item));
+        if (machine.Craft is null) return StateOf(machine, view?.OrderOf(machine.Site, machine.Output!.Value.Item));
 
         var lines = view?.BenchOf(machine.Site) ?? [];
         foreach (var line in lines)
-            if (line.State == LineState.Next) return StateOf(canvas, machine, line, null);
+            if (line.State == LineState.Next) return StateOf(machine, line, null);
 
-        return lines.Count == 0 ? (Text.Of("Nothing to make"), canvas.Tokens.GreyedBright)
-            : lines.Any(l => l.State == LineState.NoWorker) ? (Text.Of("No suitable worker"), canvas.Tokens.BadBright)
-            : lines.Any(l => l.State == LineState.Missing) ? (Text.Of("No materials"), canvas.Tokens.BadBright)
-            : (Text.Of("Done"), canvas.Tokens.GreyedBright);
+        return lines.Count == 0 ? (Text.Of("Nothing to make"), Stand.Idle)
+            : lines.Any(l => l.State == LineState.NoWorker) ? (Text.Of("No suitable worker"), Stand.Problem)
+            : lines.Any(l => l.State == LineState.Missing) ? (Text.Of("No materials"), Stand.Problem)
+            : (Text.Of("Done"), Stand.Idle);
     }
 
     #endregion
@@ -238,7 +329,7 @@ sealed class ProductionTab
             var only = new LineView(Guid.Empty, made.Item, order?.Mode ?? MakeMode.Unlimited, order?.Amount ?? 0, order?.Have ?? 0,
                 order?.Paused == true ? LineState.Paused : LineState.Next, -1, order?.Limits ?? new(0, 0, CharacterId.None, false));
             DrawList(canvas, LineScrollId, well, 1, LineHeight * s, 6f * s, s,
-                (_, row) => DrawLine(canvas, player, machine, only, made.Name, 0, StateOf(canvas, machine, order), null, 0, 1, row, s));
+                (_, row) => DrawLine(canvas, player, machine, only, made.Name, 0, StateOf(machine, order), null, 0, 1, row, s));
             return;
         }
 
@@ -250,7 +341,7 @@ sealed class ProductionTab
             var option = options.FirstOrDefault(o => o.Key == line.Recipe);
             int at = Enumerable.Range(0, craft.Queue.Count).FirstOrDefault(k => craft.BillAt(k)?.Id == line.Id, -1);
             string name = at >= 0 ? craft.Queue[at].Name : option?.Name ?? line.Recipe;
-            DrawLine(canvas, player, machine, line, name, at >= 0 ? craft.Queue[at].Progress : 0, StateOf(canvas, machine, line, option),
+            DrawLine(canvas, player, machine, line, name, at >= 0 ? craft.Queue[at].Progress : 0, StateOf(machine, line, option),
                 option?.Product, i, lines.Count, row, s);
         });
     }
@@ -264,7 +355,7 @@ sealed class ProductionTab
     /// Draws a line: what is made and how it stands, then its mode, its number, and its pause, order and removal.
     /// </summary>
     static void DrawLine(KitCanvas canvas, PlayerInterface player, MachineSnapshot machine, LineView line, string name, float progress,
-        (string Text, Vector4 Colour) state, InventoryItemView? product, int index, int count, UiRect r, float s)
+        (string Text, Stand Stand) state, InventoryItemView? product, int index, int count, UiRect r, float s)
     {
         bool paused = line.State == LineState.Paused;
         canvas.Renderer.Rect(r, UiTokens.Rgba(38, 32, 26, 0.9f), 3f * s, line.State == LineState.Next ? canvas.Tokens.BrassLight : canvas.Tokens.PlateRimSoft, 1f);
@@ -274,7 +365,7 @@ sealed class ProductionTab
         x += DrawIcon(canvas, player, product, name, x, top + 1f * s, s);
 
         float stateWidth = canvas.Renderer.MeasureText(state.Text, 11.5f * s);
-        canvas.DrawRightText(state.Text, new(r.X, top, r.Width - 8f * s, text), 11.5f * s, state.Colour);
+        canvas.DrawRightText(state.Text, new(r.X, top, r.Width - 8f * s, text), 11.5f * s, ColourOf(canvas, state.Stand));
         DrawText(canvas, name, new(x, top, r.X + r.Width - stateWidth - 20f * s - x, text), 0, 13f * s, paused ? canvas.Tokens.GreyedBright : canvas.Tokens.PaperLight);
 
         void Send(LineChange change, int value) =>
@@ -340,7 +431,8 @@ sealed class ProductionTab
         }
 
         var levels = view?.LevelsIn(stat);
-        var people = player.Session.CurrentSnapshot.Characters.Where(c => c.Faction == player.Viewer.Faction && !c.Animal).OrderBy(c => c.Name).ToArray();
+        var people = player.Session.CurrentSnapshot.Characters.Where(c => c.Faction == player.Viewer.Faction && !c.Animal)
+            .OrderByDescending(c => levels?.GetValueOrDefault(c.Id) ?? 0).ThenBy(c => c.Name).ToArray();
         int at = Array.FindIndex(people, c => !limits.Worker.IsNone && c.Id == limits.Worker);
         string[] names = [limits.Gone || !limits.Worker.IsNone && at < 0 ? Text.Of("Someone gone") : Text.Of("Anyone"), 
             .. people.Select(c => levels is not null && levels.TryGetValue(c.Id, out int level) ? Text.Of("{1} ({2})", c.Name, level) : c.Name)];
@@ -360,68 +452,159 @@ sealed class ProductionTab
     /// <summary>
     /// How a bench's line stands, in words.
     /// </summary>
-    static (string Text, Vector4 Colour) StateOf(KitCanvas canvas, MachineSnapshot machine, LineView line, CraftOptionView? option)
+    static (string Text, Stand Stand) StateOf(MachineSnapshot machine, LineView line, CraftOptionView? option)
     {
         switch (line.State)
         {
-            case LineState.Paused: return (Text.Of("Paused"), canvas.Tokens.GreyedBright);
-            case LineState.Enough: return (line.Mode == MakeMode.Stock ? Text.Of("Enough in stock") : Text.Of("Done"), canvas.Tokens.GreyedBright);
-            case LineState.Waiting: return (Text.Of("Waiting its turn"), canvas.Tokens.Main);
+            case LineState.Paused: return (Text.Of("Paused"), Stand.Idle);
+            case LineState.Enough: return (line.Mode == MakeMode.Stock ? Text.Of("Enough in stock") : Text.Of("Done"), Stand.Idle);
+            case LineState.Waiting: return (Text.Of("Waiting its turn"), Stand.Waiting);
             case LineState.Missing:
                 return ((uint)line.Missing < (uint)(option?.Inputs.Count ?? 0) ? Text.Of("Missing: {1}", option!.Inputs[line.Missing].Name)
-                    : Text.Of("No materials"), canvas.Tokens.BadBright);
-            case LineState.NoWorker: return (Text.Of("No suitable worker"), canvas.Tokens.BadBright);
-            default: return Working(canvas, machine);
+                    : Text.Of("No materials"), Stand.Problem);
+            case LineState.NoWorker: return (Text.Of("No suitable worker"), Stand.Problem);
+            default: return Working(machine);
         }
     }
 
     /// <summary>
     /// How a machine that makes one thing stands, in words.
     /// </summary>
-    static (string Text, Vector4 Colour) StateOf(KitCanvas canvas, MachineSnapshot machine, OrderView? order) =>
-        order is { Paused: true } ? (Text.Of("Paused"), canvas.Tokens.GreyedBright)
-            : order is { Held: true } held ? (held.Mode == MakeMode.Stock ? Text.Of("Enough in stock") : Text.Of("Done"), canvas.Tokens.GreyedBright)
-            : Working(canvas, machine);
+    static (string Text, Stand Stand) StateOf(MachineSnapshot machine, OrderView? order) =>
+        order is { Paused: true } ? (Text.Of("Paused"), Stand.Idle)
+            : order is { Held: true } held ? (held.Mode == MakeMode.Stock ? Text.Of("Enough in stock") : Text.Of("Done"), Stand.Idle)
+            : Working(machine);
 
-    static (string Text, Vector4 Colour) Working(KitCanvas canvas, MachineSnapshot machine) => machine.Status switch
+    static (string Text, Stand Stand) Working(MachineSnapshot machine) => machine.Status switch
     {
-        1 => (Text.Of("Output full"), canvas.Tokens.BadBright),
+        1 => (Text.Of("Output full"), Stand.Problem),
         // The game leaves a machine its last status when the worker goes.
-        _ when machine.Operators == 0 && !machine.IsAutomatic => (Text.Of("No worker"), canvas.Tokens.Main),
-        2 => (Text.Of("Working"), canvas.Tokens.BrassLight),
-        _ => (Text.Of("Not working"), canvas.Tokens.Main),
+        _ when machine.Operators == 0 && !machine.IsAutomatic => (Text.Of("No worker"), Stand.Waiting),
+        2 => (Text.Of("Working"), Stand.Working),
+        _ => (Text.Of("Not working"), Stand.Waiting),
     };
 
     #endregion
 
     #region Recipes
 
+    /// <summary>
+    /// The orders of the recipe list, the first the one it opens with.
+    /// </summary>
+    enum RecipeSort
+    {
+        Pieces,
+        Name,
+        Materials,
+        Time,
+        Game,
+    }
+
+    RecipeSort _recipeSort;
+    bool _onlyMakeable;
+
+    /// <summary>
+    /// The recipes listed, by key, and what they were listed for: the list keeps still under the pointer while the stock changes.
+    /// </summary>
+    string[] _listed = [];
+    (string Site, string Search, RecipeSort Sort, bool Only, int Count) _listedFor;
+
     void DrawRecipes(KitCanvas canvas, PlayerInterface player, MachineSnapshot machine, IReadOnlyList<CraftOptionView> options, UiRect r, float s)
     {
-        var well = Searched(canvas, Text.Of("Add a recipe"), RecipeSearchId, RecipeScrollId, ref _recipeSearch, r, s);
-        var rows = options.Where(o => OverviewCraftTab.Matches(o, _recipeSearch)).ToList();
+        float filters = 27f * s;
+        var well = Searched(canvas, Text.Of("Add a recipe"), RecipeSearchId, RecipeScrollId, ref _recipeSearch, r, s, filters);
+        DrawRecipeFilters(canvas, new(r.X, well.Y - filters, r.Width, 23f * s), s);
+
         var view = player.Session.CurrentSnapshot.Extra<WorkersView>();
+        var rows = Listed(canvas, machine, options, view, well);
         bool full = machine.Craft!.Queue.Count >= ProductionSystem.MaxCraftQueue;
-        if (rows.Count == 0) canvas.DrawCenteredText(options.Count == 0 ? Text.Of("No recipes researched") : Text.Of("No matches"), well, 12f * s, canvas.Tokens.GreyedBright);
+        if (rows.Count == 0)
+            canvas.DrawCenteredText(options.Count == 0 ? Text.Of("No recipes researched")
+                : _onlyMakeable && _recipeSearch.Trim().Length == 0 ? Text.Of("No materials for any recipe") : Text.Of("No matches"),
+                well, 12f * s, canvas.Tokens.GreyedBright);
 
-        DrawList(canvas, RecipeScrollId, well, rows.Count, 28f * s, 4f * s, s, (i, row) =>
+        DrawList(canvas, RecipeScrollId, well, rows.Count, 28f * s, 4f * s, s, (i, row) => DrawRecipe(canvas, player, machine, rows[i], view, full, row, s));
+    }
+
+    /// <summary>
+    /// Draws whether only recipes with materials are listed, and the order of the list.
+    /// </summary>
+    void DrawRecipeFilters(KitCanvas canvas, UiRect r, float s)
+    {
+        float width = MathF.Min(230f * s, (r.Width - 4f * s) / 2);
+        canvas.Dropdown(KitMotion.Id(Scope + 21), new(r.X, r.Y, width, r.Height), [Text.Of("All recipes"), Text.Of("Only with materials")], _onlyMakeable ? 1 : 0,
+            pick =>
+            {
+                _onlyMakeable = pick == 1;
+                canvas.Input.SetScroll(RecipeScrollId, 0);
+            });
+        canvas.Dropdown(KitMotion.Id(Scope + 22), new(r.X + width + 4f * s, r.Y, width, r.Height),
+            [Text.Of("Most pieces first"), Text.Of("Sort by name"), Text.Of("Least materials first"), Text.Of("Quickest first"), Text.Of("The game's order")],
+            (int)_recipeSort, pick =>
+            {
+                _recipeSort = (RecipeSort)pick;
+                canvas.Input.SetScroll(RecipeScrollId, 0);
+            });
+    }
+
+    /// <summary>
+    /// The recipes the search and the filter leave, in the order chosen. While the pointer is on the list only a change of the player's moves them.
+    /// </summary>
+    List<CraftOptionView> Listed(KitCanvas canvas, MachineSnapshot machine, IReadOnlyList<CraftOptionView> options, WorkersView? view, UiRect well)
+    {
+        var wanted = (machine.Site, _recipeSearch, _recipeSort, _onlyMakeable, options.Count);
+        if (wanted != _listedFor || !canvas.Input.Hovers(well))
         {
-            var option = rows[i];
-            string? why = !option.Unlocked ? Text.Of("Not researched") : full ? Text.Of("No room for more lines") : null;
-            var (clicked, _, _, face, ink) = canvas.ForgedButtonFrame(KitMotion.Id(Scope + 14, option.Key), row, disabled: why is not null, tooltip: why);
-            string needs = string.Join(", ", option.Inputs.Select(n => Text.Of("{1} {2}", MathF.Round(n.PerItem, 1), n.Name)));
-            float width = canvas.Renderer.MeasureText(needs, 11f * s);
-            float makesWidth = 100f * s;
-            if (view?.Makes(machine.Site, option) is { } makes)
-                canvas.DrawRightText(Text.Of("Can make {1}", makes), new(face.X, face.Y, face.Width - 8f * s, face.Height), 11f * s,
-                    makes > 0 ? canvas.Tokens.BrassLight : canvas.Tokens.GreyedBright);
-            canvas.DrawRightText(needs, new(face.X, face.Y, face.Width - 8f * s - makesWidth, face.Height), 11f * s, canvas.Tokens.GreyedBright);
+            // One that takes no materials can always be made.
+            var found = options.Where(o => OverviewCraftTab.Matches(o, _recipeSearch))
+                .Select(o => (Option: o, Makes: !o.Unlocked ? 0 : view?.Makes(machine.Site, o) ?? int.MaxValue)).Where(o => !_onlyMakeable || o.Makes > 0);
+            _listed = [.. (_recipeSort switch
+            {
+                RecipeSort.Pieces => found.OrderByDescending(o => o.Makes).ThenBy(o => o.Option.Name, StringComparer.CurrentCultureIgnoreCase),
+                RecipeSort.Name => found.OrderBy(o => o.Option.Name, StringComparer.CurrentCultureIgnoreCase),
+                RecipeSort.Materials => found.OrderBy(o => o.Option.Inputs.Sum(i => i.PerItem)),
+                RecipeSort.Time => found.OrderBy(o => o.Option.Hours),
+                _ => found,
+            }).Select(o => o.Option.Key)];
+            _listedFor = wanted;
+        }
 
-            float x = face.X + 8f * s;
-            x += DrawIcon(canvas, player, option.Product, option.Name, x, face.Y + 4f * s, s);
-            DrawText(canvas, option.Name, new(x, face.Y, face.X + face.Width - width - makesWidth - 20f * s - x, face.Height), 0, 12f * s, ink);
-            if (clicked) player.Say(new QueueCraft(machine.Site, option.Key) { BillId = Guid.NewGuid(), Tick = player.Session.CommandTick });
-        });
+        var byKey = new Dictionary<string, CraftOptionView>();
+        foreach (var option in options) byKey.TryAdd(option.Key, option);
+
+        return [.. _listed.Where(byKey.ContainsKey).Select(k => byKey[k])];
+    }
+
+    /// <summary>
+    /// Draws a recipe; one without materials for a piece is dark, with what it lacks in red. It can be added all the same.
+    /// </summary>
+    static void DrawRecipe(KitCanvas canvas, PlayerInterface player, MachineSnapshot machine, CraftOptionView option, WorkersView? view, bool full,
+        UiRect row, float s)
+    {
+        string? why = !option.Unlocked ? Text.Of("Not researched") : full ? Text.Of("No room for more lines") : null;
+        var (clicked, _, _, face, ink) = canvas.ForgedButtonFrame(KitMotion.Id(Scope + 14, option.Key), row, disabled: why is not null, tooltip: why);
+        int? makes = view?.Makes(machine.Site, option);
+        bool lacks = makes == 0;
+        if (lacks) canvas.Renderer.Rect(face, UiTokens.Rgba(8, 7, 6, 0.55f), 2f * s);
+        if (makes is not null)
+            canvas.DrawRightText(lacks ? Text.Of("No materials") : Text.Of("Can make {1}", makes), new(face.X, face.Y, face.Width - 8f * s, face.Height), 11f * s,
+                lacks ? canvas.Tokens.GreyedBright : canvas.Tokens.Good);
+
+        float right = face.X + face.Width - 108f * s;
+        for (int i = option.Inputs.Count - 1; i >= 0; i--)
+        {
+            var (name, each) = option.Inputs[i];
+            bool missing = i < option.IngredientRecords.Count && view?.PiecesOf(machine.Site, option, i) < 1;
+            string need = Text.Of("{1} {2}", MathF.Round(each, 1), name) + (i < option.Inputs.Count - 1 ? "," : "");
+            canvas.DrawRightText(need, new(face.X, face.Y, right - face.X, face.Height), 11f * s, missing ? canvas.Tokens.BadBright : canvas.Tokens.GreyedBright);
+            right -= canvas.Renderer.MeasureText(need, 11f * s) + 4f * s;
+        }
+
+        float x = face.X + 8f * s;
+        x += DrawIcon(canvas, player, option.Product, option.Name, x, face.Y + 4f * s, s);
+        if (lacks && x > face.X + 8f * s) canvas.Renderer.Rect(new(face.X + 8f * s, face.Y + 4f * s, 40f * s, 20f * s), UiTokens.Rgba(20, 16, 13, 0.55f), 0);
+        DrawText(canvas, option.Name, new(x, face.Y, right - 8f * s - x, face.Height), 0, 12f * s, lacks ? canvas.Tokens.GreyedBright : ink);
+        if (clicked) player.Say(new QueueCraft(machine.Site, option.Key) { BillId = Guid.NewGuid(), Tick = player.Session.CommandTick });
     }
 
     #endregion
@@ -429,9 +612,10 @@ sealed class ProductionTab
     #region Parts
 
     /// <summary>
-    /// Draws a header, a search box and an empty well under them; answers the well.
+    /// Draws a header, a search box and an empty well under them, <paramref name="below"/> left free between; answers the well.
     /// </summary>
-    static UiRect Searched(KitCanvas canvas, string caption, ulong search, ulong scroll, ref string query, UiRect r, float s)
+    static UiRect Searched(KitCanvas canvas, string caption, ulong search, ulong scroll, ref string query, UiRect r, float s,
+        float below = 0)
     {
         float head = 18f * s, box = 29f * s;
         MeitouPanelHelpers.DrawSectionHeader(canvas, caption, new(r.X, r.Y, r.Width, head), s);
@@ -439,7 +623,7 @@ sealed class ProductionTab
         if (typed != query) canvas.Input.SetScroll(scroll, 0);
         query = typed;
 
-        float top = head + box + 11f * s;
+        float top = head + box + 11f * s + below;
         var well = new UiRect(r.X, r.Y + top, r.Width, MathF.Max(0, r.Height - top));
         MeitouPanelHelpers.DrawWarmWell(canvas, well, 4f);
 

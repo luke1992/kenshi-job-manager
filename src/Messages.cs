@@ -206,20 +206,34 @@ public sealed record WorkersView(IReadOnlyList<WorkerView> Workers, IReadOnlyLis
     public int SkillOf(string site) => Stations.FirstOrDefault(s => s.Site == site).Stat;
 
     /// <summary>
+    /// The kind of work of the machine at <paramref name="site"/>; null for one that makes nothing.
+    /// </summary>
+    public WorkKind? KindOf(string site)
+    {
+        foreach (var station in Stations)
+            if (station.Site == site) return station.Kind;
+
+        return null;
+    }
+
+    /// <summary>
     /// How many whole pieces of a recipe the bench at <paramref name="site"/> can make of what it can use now; null for one without materials.
     /// </summary>
     public int? Makes(string site, CraftOptionView option)
     {
-        var has = Materials.FirstOrDefault(m => m.Site == site)?.Has;
         float? makes = null;
         for (int i = 0; i < Math.Min(option.Inputs.Count, option.IngredientRecords.Count); i++)
-        {
-            float each = option.Inputs[i].PerItem;
-            if (each > 0) makes = Math.Min(makes ?? float.MaxValue, ((has?.GetValueOrDefault(option.IngredientRecords[i]) ?? 0) + BenchLines.Trifle) / each);
-        }
+            if (PiecesOf(site, option, i) is { } pieces) makes = Math.Min(makes ?? float.MaxValue, pieces);
 
-        return (int?)makes;
+        return makes is { } least ? (int)Math.Min(least, 1e6f) : null;
     }
+
+    /// <summary>
+    /// For how many pieces of a recipe the bench at <paramref name="site"/> has the material <paramref name="input"/>; null when it takes none of it.
+    /// </summary>
+    public float? PiecesOf(string site, CraftOptionView option, int input) => option.Inputs[input].PerItem is > 0 and var each
+        ? ((Materials.FirstOrDefault(m => m.Site == site)?.Has.GetValueOrDefault(option.IngredientRecords[input]) ?? 0) + BenchLines.Trifle) / each
+        : null;
 
     /// <summary>
     /// The characters' levels in a skill; null when no machine uses it.

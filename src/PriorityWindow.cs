@@ -230,7 +230,10 @@ sealed class PriorityWindow(ModContext context)
         }
     }
 
-    string Name(WorkKind kind) => kind switch
+    /// <summary>
+    /// The kind of work in words.
+    /// </summary>
+    public static string Name(WorkKind kind) => kind switch
     {
         WorkKind.Medic => Text.Of("Medic"),
         WorkKind.Engineer => Text.Of("Engineer"),
