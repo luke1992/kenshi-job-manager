@@ -114,10 +114,55 @@ sealed class BenchLines
         }
 
         if (line.Paused is not null) line.Paused = settings;
-        job.Bill = new(line.Id, line.Paused is null ? settings : settings with { Remaining = 0, StockTarget = null, ResumeAt = null });
+        job.Bill = new(line.Id, line.Paused is null ? settings : Halted(settings));
         world.SystemOf<ProductionSystem>()?.RefreshCraftBills(world);
         world.Machines.Touch();
     }
+
+    /// <summary>
+    /// Adds copied lines at the end of a bench's, as many as it can make and has room for; <paramref name="lastingId"/> answers 0 for a character the
+    /// giver may not choose, whose lines are left out.
+    /// </summary>
+    public void Paste(World world, PasteLines command, Func<CharacterId, ulong> lastingId)
+    {
+        if (world.Players.SeatOf(command)?.Faction is not { } faction || world.Buildings.Find(command.Site)?.Owner != faction.Index) return;
+        if (world.Machines.Find(command.Site)?.Craft is not { } state || world.SystemOf<ProductionSystem>() is not { } production) return;
+
+        MakeBills(world, command.Site, state);
+        foreach (var copy in command.Lines)
+        {
+            ulong worker = copy.Worker.IsNone ? 0 : lastingId(copy.Worker);
+            if (copy.Id == Guid.Empty || !Enum.IsDefined(copy.Mode) || worker == 0 && !copy.Worker.IsNone) continue;
+            if (state.Queue.Exists(j => j.Bill?.Id == copy.Id)) continue;
+
+            int amount = Limited(copy.Amount);
+            var settings = new CraftBillSettings(copy.Name, copy.Mode == MakeMode.Unlimited ? Endless : amount, copy.Mode == MakeMode.Stock ? amount : null)
+            {
+                StockGrade = copy.Grade,
+                ExactGrade = copy.ExactGrade,
+            }.Normalize();
+
+            // The game's own order checks the recipe, its research and the room.
+            production.QueueCraft(world, new QueueCraft(command.Site, copy.Recipe)
+            {
+                BillId = copy.Id,
+                BillSettings = copy.Paused ? Halted(settings) : settings,
+                Tick = command.Tick,
+                Seat = command.Seat,
+            });
+            Adopt(command.Site, state);
+            if (!_benches.TryGetValue(command.Site, out var lines) || lines.Find(l => l.Id == copy.Id) is not { } line) continue;
+
+            line.Total = copy.Mode == MakeMode.Amount ? amount : 0;
+            line.Paused = copy.Paused ? settings : null;
+            line.Limits = WorkerLimits.Of(copy.Min, copy.Max, worker);
+        }
+    }
+
+    /// <summary>
+    /// The settings of a paused line's bill, which asks for nothing.
+    /// </summary>
+    static CraftBillSettings Halted(CraftBillSettings settings) => settings with { Remaining = 0, StockTarget = null, ResumeAt = null };
 
     static CraftBillSettings InMode(Line line, CraftBillSettings settings, MakeMode mode)
     {

@@ -94,6 +94,18 @@ public sealed record SetLine(string Site, Guid Line, LineChange Change, int Valu
 }
 
 /// <summary>
+/// A production line as it is copied: its recipe's key, how many are wanted, who may work it, whether it is paused, and the name and the grades
+/// counted as stock that the game's own window sets. <paramref name="Id"/> is the new line's.
+/// </summary>
+public readonly record struct LineCopy(Guid Id, string Recipe, MakeMode Mode, int Amount, int Min, int Max, CharacterId Worker, bool Paused, string Name,
+    sbyte Grade, bool ExactGrade);
+
+/// <summary>
+/// Adds copied lines at the end of a bench's; those it cannot make, or has no room for, are left out.
+/// </summary>
+public sealed record PasteLines(string Site, IReadOnlyList<LineCopy> Lines) : SimCommand, IPausedCommand;
+
+/// <summary>
 /// Who may give the mod's commands.
 /// </summary>
 static class Seats
@@ -332,6 +344,40 @@ sealed class SetLineCodec : ICommandCodec<SetLine>
     /// <inheritdoc/>
     public SetLine Read(BinaryReader reader, long tick) =>
         new(reader.ReadString(), Wire.ReadGuid(reader), (LineChange)reader.ReadByte(), reader.ReadInt32()) { Worker = Wire.ReadCharacter(reader), Tick = tick };
+}
+
+/// <summary>
+/// <see cref="PasteLines"/> between a player's game and a server.
+/// </summary>
+sealed class PasteLinesCodec : ICommandCodec<PasteLines>
+{
+    /// <inheritdoc/>
+    public void Write(BinaryWriter writer, PasteLines command)
+    {
+        writer.Write(command.Site);
+        writer.Write(command.Lines.Count);
+        foreach (var line in command.Lines)
+        {
+            writer.Write(line.Id.ToByteArray());
+            writer.Write(line.Recipe);
+            writer.Write((byte)line.Mode);
+            writer.Write(line.Amount);
+            writer.Write(line.Min);
+            writer.Write(line.Max);
+            Wire.Write(writer, line.Worker);
+            writer.Write(line.Paused);
+            writer.Write(line.Name);
+            writer.Write(line.Grade);
+            writer.Write(line.ExactGrade);
+        }
+    }
+
+    /// <inheritdoc/>
+    public PasteLines Read(BinaryReader reader, long tick) => new(reader.ReadString(), Wire.ReadList(reader, ReadLine)) { Tick = tick };
+
+    static LineCopy ReadLine(BinaryReader reader) =>
+        new(Wire.ReadGuid(reader), reader.ReadString(), (MakeMode)reader.ReadByte(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(),
+            Wire.ReadCharacter(reader), reader.ReadBoolean(), reader.ReadString(), reader.ReadSByte(), reader.ReadBoolean());
 }
 
 /// <summary>

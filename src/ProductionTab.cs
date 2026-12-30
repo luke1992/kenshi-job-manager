@@ -316,13 +316,14 @@ sealed class ProductionTab
 
     void DrawLines(KitCanvas canvas, PlayerInterface player, MachineSnapshot machine, IReadOnlyList<CraftOptionView> options, UiRect r, float s)
     {
-        float head = 18f * s;
-        MeitouPanelHelpers.DrawSectionHeader(canvas, Text.Of("Production: {1}", player.Production.StationName(machine)), new(r.X, r.Y, r.Width, head), s);
+        float head = 18f * s, buttons = machine.Craft is null ? 0 : 172f * s;
+        MeitouPanelHelpers.DrawSectionHeader(canvas, Text.Of("Production: {1}", player.Production.StationName(machine)),
+            new(r.X, r.Y, r.Width - buttons, head), s);
         var well = new UiRect(r.X, r.Y + head + 5f * s, r.Width, r.Height - head - 5f * s);
         MeitouPanelHelpers.DrawWarmWell(canvas, well, 4f);
 
         var view = player.Session.CurrentSnapshot.Extra<WorkersView>();
-        if (machine.Craft is not { } craft)
+        if (machine.Craft is null)
         {
             var made = machine.Output!.Value;
             var order = view?.OrderOf(machine.Site, made.Item);
@@ -334,16 +335,126 @@ sealed class ProductionTab
         }
 
         var lines = view?.BenchOf(machine.Site) ?? [];
+        DrawCopying(canvas, player, machine, lines, options, new(r.X + r.Width - buttons + 8f * s, r.Y - 2f * s, buttons - 8f * s, 21f * s), s);
         if (lines.Count == 0) canvas.DrawCenteredText(Text.Of("Nothing to make. Pick a recipe below"), well, 12f * s, canvas.Tokens.GreyedBright);
-        DrawList(canvas, LineScrollId, well, lines.Count, LineHeight * s, 6f * s, s, (i, row) =>
+        DrawBench(canvas, player, machine, lines, options, well, s);
+    }
+
+    /// <summary>
+    /// Draws a bench's lines, which can be dragged by their names to another place.
+    /// </summary>
+    void DrawBench(KitCanvas canvas, PlayerInterface player, MachineSnapshot machine, IReadOnlyList<LineView> lines,
+        IReadOnlyList<CraftOptionView> options, UiRect well, float s)
+    {
+        float height = LineHeight * s, gap = 6f * s, pitch = height + gap;
+        var inner = Inner(well, s);
+        ScrollForDrag(canvas, inner, lines.Count * pitch, s);
+        float top = inner.Y - canvas.Input.ScrollOffset(LineScrollId);
+        Guid[] ids = [.. lines.Select(l => l.Id)];
+
+        // A line made or removed meanwhile gives the held one another place.
+        if (canvas.Input.RightJustPressed || !ids.AsSpan().SequenceEqual(_ids)) _drag.Cancel();
+        _ids = ids;
+        if (_drag.Begin(canvas, machine.Site, ids, top, pitch) is { } move)
+            player.Say(new SetLine(machine.Site, ids[move.From], LineChange.Move, move.To - move.From) { Tick = player.Session.CommandTick });
+
+        void Draw(int i, UiRect row)
         {
             var line = lines[i];
+            var craft = machine.Craft!;
             var option = options.FirstOrDefault(o => o.Key == line.Recipe);
             int at = Enumerable.Range(0, craft.Queue.Count).FirstOrDefault(k => craft.BillAt(k)?.Id == line.Id, -1);
             string name = at >= 0 ? craft.Queue[at].Name : option?.Name ?? line.Recipe;
             DrawLine(canvas, player, machine, line, name, at >= 0 ? craft.Queue[at].Progress : 0, StateOf(machine, line, option),
                 option?.Product, i, lines.Count, row, s);
-        });
+        }
+
+        canvas.Renderer.PushClip(inner);
+        _drag.DrawTargetSlot(canvas, inner, top, pitch, height, s);
+        canvas.Renderer.PopClip();
+        DrawList(canvas, LineScrollId, well, lines.Count, height, gap, s, (i, row) =>
+        {
+            if (i == _drag.Lifted) return;
+
+            var (_, pressed, _, _, _) = canvas.Input.Interact(Id(23, lines[i], i), new(row.X, row.Y, row.Width, 27f * s), silent: true);
+            Draw(i, row);
+            _drag.Hold(i, pressed && lines.Count > 1, canvas.Input.Pointer.Y, row.Y);
+        }, (i, row) => i == _drag.Lifted ? row : row with { Y = _drag.RowY(canvas.Motion, i, ids[i], top, pitch) });
+        _drag.End(ids);
+
+        if (_drag.Lifted is not (>= 0 and var lifted)) return;
+
+        // Its buttons do nothing while it is carried.
+        bool blocked = canvas.Input.BlockedByWindow;
+        canvas.Input.BlockedByWindow = true;
+        Draw(lifted, _drag.LiftedBox(canvas, ids[lifted], inner, top, height, s));
+        canvas.Input.BlockedByWindow = blocked;
+    }
+
+    readonly QueueRowDrag<string, Guid> _drag = new();
+
+    /// <summary>
+    /// The lines last drawn, in order.
+    /// </summary>
+    Guid[] _ids = [];
+
+    /// <summary>
+    /// Scrolls the lines while one is carried to the list's upper or lower edge.
+    /// </summary>
+    void ScrollForDrag(KitCanvas canvas, UiRect inner, float content, float s)
+    {
+        if (_drag.Lifted < 0) return;
+
+        float y = canvas.Input.Pointer.Y, edge = 26f * s;
+        int way = y < inner.Y + edge ? -1 : y > inner.Y + inner.Height - edge ? 1 : 0;
+        if (way == 0) return;
+
+        float offset = canvas.Input.ScrollOffset(LineScrollId) + way * 420f * s * canvas.Motion.DeltaTime;
+        canvas.Input.SetScroll(LineScrollId, Math.Clamp(offset, 0, MathF.Max(0, content - inner.Height)));
+    }
+
+    /// <summary>
+    /// The lines copied, and the game they were copied in: its characters mean nothing in another.
+    /// </summary>
+    LineCopy[] _copied = [];
+    object? _copiedIn;
+
+    /// <summary>
+    /// Draws the buttons that copy a bench's lines and add the copied ones to it.
+    /// </summary>
+    void DrawCopying(KitCanvas canvas, PlayerInterface player, MachineSnapshot machine, IReadOnlyList<LineView> lines,
+        IReadOnlyList<CraftOptionView> options, UiRect r, float s)
+    {
+        if (!ReferenceEquals(_copiedIn, player.Session)) _copied = [];
+
+        float width = (r.Width - 4f * s) / 2;
+        if (canvas.ForgedButton(KitMotion.Id(Scope + 24), new(r.X, r.Y, width, r.Height), "Copy queue", disabled: lines.Count == 0, fontSize: 11f,
+            uppercase: false, tooltip: Text.Of("Copy these lines for another machine")))
+        {
+            _copied = [.. lines.Select(l => CopyOf(machine.Craft!, l))];
+            _copiedIn = player.Session;
+        }
+
+        var makeable = options.Where(o => o.Unlocked).Select(o => o.Key).ToHashSet();
+        LineCopy[] fit = [.. _copied.Where(l => makeable.Contains(l.Recipe)).Take(ProductionSystem.MaxCraftQueue - machine.Craft!.Queue.Count)];
+        string tip = _copied.Length == 0 ? Text.Of("Copy a machine's queue first")
+            : fit.Length == _copied.Length ? Text.Of("Add the copied lines to this queue: {1}", fit.Length)
+            : Text.Of("Lines that can be added here: {1} of {2}", fit.Length, _copied.Length);
+        if (canvas.ForgedButton(KitMotion.Id(Scope + 25), new(r.X + width + 4f * s, r.Y, width, r.Height), "Paste queue", disabled: fit.Length == 0,
+            fontSize: 11f, uppercase: false, tooltip: tip))
+            player.Say(new PasteLines(machine.Site, [.. fit.Select(l => l with { Id = Guid.NewGuid() })]) { Tick = player.Session.CommandTick });
+    }
+
+    /// <summary>
+    /// A line as it is copied. One for a character no longer found is copied paused, not opened to everyone.
+    /// </summary>
+    static LineCopy CopyOf(CraftView craft, LineView line)
+    {
+        var settings = Enumerable.Range(0, craft.Queue.Count).Select(craft.BillAt).FirstOrDefault(b => b?.Id == line.Id)?.Settings ?? new("", 1);
+        var limits = line.Limits;
+
+        return new(Guid.Empty, line.Recipe, line.Mode, line.Amount, limits.Min, limits.Max, limits.Gone ? CharacterId.None : limits.Worker,
+            line.State == LineState.Paused || limits.Gone, settings.Name, settings.StockGrade, settings.ExactGrade);
     }
 
     /// <summary>
@@ -362,6 +473,7 @@ sealed class ProductionTab
         if (progress > 0.005f) canvas.ProgressBar(Id(7, line, index), new(r.X + 3f * s, r.Y + r.Height - 5f * s, r.Width - 6f * s, 3f * s), progress);
 
         float x = r.X + 8f * s, top = r.Y + 4f * s, text = 22f * s;
+        if (count > 1) x += DrawGrip(canvas, new(x, top + 4f * s, 8f * s, 14f * s), s);
         x += DrawIcon(canvas, player, product, name, x, top + 1f * s, s);
 
         float stateWidth = canvas.Renderer.MeasureText(state.Text, 11.5f * s);
@@ -400,6 +512,17 @@ sealed class ProductionTab
             Send(LineChange.Pause, 0);
 
         DrawLimits(canvas, player, machine, line, index, new(r.X + 8f * s, r.Y + 56f * s, r.Width - 16f * s, 24f * s), Send, s);
+    }
+
+    /// <summary>
+    /// Draws the dots a line is dragged by; answers the width they take.
+    /// </summary>
+    static float DrawGrip(KitCanvas canvas, UiRect r, float s)
+    {
+        for (int i = 0; i < 6; i++)
+            canvas.Renderer.Rect(new(r.X + i % 2 * 4f * s, r.Y + i / 2 * 5f * s, 2f * s, 2f * s), canvas.Tokens.GreyedBright, 0);
+
+        return r.Width + 6f * s;
     }
 
     /// <summary>
@@ -631,12 +754,19 @@ sealed class ProductionTab
     }
 
     /// <summary>
-    /// Draws the rows of a scrolled list that show; one partly out of it takes the pointer only inside.
+    /// The part of a list's well its rows are in.
     /// </summary>
-    static void DrawList(KitCanvas canvas, ulong scrollId, UiRect well, int count, float height, float gap, float s, Action<int, UiRect> draw)
+    static UiRect Inner(UiRect well, float s) =>
+        new(well.X + 6f * s, well.Y + 6f * s, well.Width - 20f * s, MathF.Max(0, well.Height - 12f * s));
+
+    /// <summary>
+    /// Draws the rows of a scrolled list that show; one partly out of it takes the pointer only inside. <paramref name="place"/> moves a row from
+    /// its place in the list.
+    /// </summary>
+    static void DrawList(KitCanvas canvas, ulong scrollId, UiRect well, int count, float height, float gap, float s, Action<int, UiRect> draw,
+        Func<int, UiRect, UiRect>? place = null)
     {
-        float pad = 6f * s;
-        var inner = new UiRect(well.X + pad, well.Y + pad, well.Width - pad * 2 - 8f * s, MathF.Max(0, well.Height - pad * 2));
+        var inner = Inner(well, s);
         float content = count * (height + gap);
         float scroll = canvas.Input.Scroll(scrollId, well, content, viewHeight: inner.Height, barPadY: 5f * s, barHitW: 14f * s);
 
@@ -646,6 +776,7 @@ sealed class ProductionTab
         for (int i = 0; i < count; i++)
         {
             var row = new UiRect(inner.X, inner.Y + i * (height + gap) - scroll, inner.Width, height);
+            if (place is not null) row = place(i, row);
             if (row.Y + row.Height >= inner.Y && row.Y <= inner.Y + inner.Height) draw(i, row);
         }
 

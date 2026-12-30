@@ -16,6 +16,16 @@ readonly record struct WorkerLimits(int Min, int Max, ulong Worker)
     const int Highest = 100;
 
     /// <summary>
+    /// The limits a player's command names, within what they may be.
+    /// </summary>
+    public static WorkerLimits Of(int min, int max, ulong worker)
+    {
+        min = Math.Clamp(min, 0, Highest);
+
+        return new(min, max <= 0 ? 0 : Math.Clamp(max, Math.Max(min, 1), Highest), worker);
+    }
+
+    /// <summary>
     /// Whether anyone may work the line.
     /// </summary>
     public bool Open => this == default;

@@ -160,6 +160,15 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             return;
         }
 
+        if (command is PasteLines paste)
+        {
+            // One of another faction, or no longer there, is nobody's to choose: the line is left out by the bench.
+            var workers = paste.Lines.Select(l => l.Worker).Where(w => Seats.May(world, paste, w)).Distinct().ToList();
+            if (workers.TrueForAll(w => GiveIds(world, w, []))) _benches.Paste(world, paste, w => workers.Contains(w) ? LastingIdOf(world, w) : 0);
+            else _waiting.Add(paste);
+            return;
+        }
+
         if (command is SetUpAll all)
         {
             if (!SetUp(world, all)) _waiting.Add(all);
