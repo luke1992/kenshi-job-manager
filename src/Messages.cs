@@ -106,6 +106,71 @@ public readonly record struct LineCopy(Guid Id, string Recipe, MakeMode Mode, in
 public sealed record PasteLines(string Site, IReadOnlyList<LineCopy> Lines) : SimCommand, IPausedCommand;
 
 /// <summary>
+/// What <see cref="EditSet"/> changes.
+/// </summary>
+public enum SetChange : byte
+{
+    /// <summary>
+    /// The mode, a <see cref="MakeMode"/> or <see cref="EditSet.Off"/>.
+    /// </summary>
+    Mode,
+
+    /// <summary>
+    /// How many, by the value.
+    /// </summary>
+    Step,
+
+    /// <summary>
+    /// Whether each piece is for the character best at it, on or off.
+    /// </summary>
+    Best,
+
+    /// <summary>
+    /// The priority: the lines go to the top of the benches' queues, or to the end for a value of 0.
+    /// </summary>
+    High,
+
+    /// <summary>
+    /// The item made for the slot of the value; an empty one for nothing.
+    /// </summary>
+    Piece,
+}
+
+/// <summary>
+/// Changes the production of a loadout of the giver's faction.
+/// </summary>
+public sealed record EditSet(int Set, SetChange Change, int Value, string Record = "") : SimCommand, IPausedCommand
+{
+    /// <summary>
+    /// The mode of a set that is not made.
+    /// </summary>
+    public const int Off = -1;
+}
+
+/// <summary>
+/// How a piece of a set stands: one <see cref="Placed"/> has a line at a bench, which says the rest.
+/// </summary>
+public enum PieceState : byte
+{
+    Skipped,
+    NoBench,
+    QueueFull,
+    Ready,
+    Placed,
+}
+
+/// <summary>
+/// A piece of a set: its slot, the item made and those it can be chosen from, how many there are and are wanted (0: no number), and its line.
+/// </summary>
+public sealed record PieceView(int Slot, string SlotName, string Record, IReadOnlyList<string> Allowed, PieceState State, int Have, int Want, string Site, Guid Line);
+
+/// <summary>
+/// A loadout as something to make: its mode, a <see cref="MakeMode"/> or <see cref="EditSet.Off"/>, how many, whether each piece is for
+/// the best at it, whether it goes to the top of the queues, and its pieces.
+/// </summary>
+public sealed record SetView(int Faction, int Set, string Name, int Mode, int Amount, bool Best, bool High, IReadOnlyList<PieceView> Pieces);
+
+/// <summary>
 /// Who may give the mod's commands.
 /// </summary>
 static class Seats
@@ -189,7 +254,7 @@ public sealed record MaterialsView(string Site, IReadOnlyDictionary<string, floa
 /// </summary>
 public sealed record WorkersView(IReadOnlyList<WorkerView> Workers, IReadOnlyList<KindsView> Kinds, IReadOnlyList<OrderView> Orders,
     IReadOnlyList<BenchView> Benches, IReadOnlyList<StationView> Stations, IReadOnlyList<LevelsView> Levels,
-    IReadOnlyList<MaterialsView> Materials)
+    IReadOnlyList<MaterialsView> Materials, IReadOnlyList<SetView>? Sets)
 {
     /// <summary>
     /// What is set on <paramref name="character"/>; null for nothing.
@@ -381,6 +446,25 @@ sealed class PasteLinesCodec : ICommandCodec<PasteLines>
 }
 
 /// <summary>
+/// <see cref="EditSet"/> between a player's game and a server.
+/// </summary>
+sealed class EditSetCodec : ICommandCodec<EditSet>
+{
+    /// <inheritdoc/>
+    public void Write(BinaryWriter writer, EditSet command)
+    {
+        writer.Write(command.Set);
+        writer.Write((byte)command.Change);
+        writer.Write(command.Value);
+        writer.Write(command.Record);
+    }
+
+    /// <inheritdoc/>
+    public EditSet Read(BinaryReader reader, long tick) =>
+        new(reader.ReadInt32(), (SetChange)reader.ReadByte(), reader.ReadInt32(), reader.ReadString()) { Tick = tick };
+}
+
+/// <summary>
 /// <see cref="WorkersView"/> from a server to the players' games.
 /// </summary>
 sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
@@ -466,7 +550,43 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
                 writer.Write(amount);
             }
         }
+
+        writer.Write(view.Sets is not null);
+        if (view.Sets is null) return;
+
+        writer.Write(view.Sets.Count);
+        foreach (var set in view.Sets) Write(writer, set);
     }
+
+    static void Write(BinaryWriter writer, SetView set)
+    {
+        writer.Write(set.Faction);
+        writer.Write(set.Set);
+        writer.Write(set.Name);
+        writer.Write(set.Mode);
+        writer.Write(set.Amount);
+        writer.Write(set.Best);
+        writer.Write(set.High);
+        writer.Write(set.Pieces.Count);
+        foreach (var piece in set.Pieces)
+        {
+            writer.Write(piece.Slot);
+            writer.Write(piece.SlotName);
+            writer.Write(piece.Record);
+            writer.Write(piece.Allowed.Count);
+            foreach (string record in piece.Allowed) writer.Write(record);
+            writer.Write((byte)piece.State);
+            writer.Write(piece.Have);
+            writer.Write(piece.Want);
+            writer.Write(piece.Site);
+            writer.Write(piece.Line.ToByteArray());
+        }
+    }
+
+    static SetView ReadSet(BinaryReader reader) =>
+        new(reader.ReadInt32(), reader.ReadInt32(), reader.ReadString(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadBoolean(), reader.ReadBoolean(), Wire.ReadList(reader, r =>
+            new PieceView(r.ReadInt32(), r.ReadString(), r.ReadString(), Wire.ReadList(r, i => i.ReadString()), (PieceState)r.ReadByte(), r.ReadInt32(), r.ReadInt32(),
+                r.ReadString(), Wire.ReadGuid(r))));
 
     /// <inheritdoc/>
     public WorkersView Read(BinaryReader reader) =>
@@ -475,7 +595,8 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
                 r.ReadBoolean(), ReadLimits(r))),
             Wire.ReadList(reader, r => new BenchView(r.ReadString(), Wire.ReadList(r, ReadLine))),
             Wire.ReadList(reader, r => new StationView(r.ReadString(), r.ReadInt32(), (WorkKind)r.ReadByte())),
-            Wire.ReadList(reader, ReadLevels), Wire.ReadList(reader, ReadMaterials));
+            Wire.ReadList(reader, ReadLevels), Wire.ReadList(reader, ReadMaterials),
+            reader.ReadBoolean() ? Wire.ReadList(reader, ReadSet) : null);
 
     static MaterialsView ReadMaterials(BinaryReader reader)
     {

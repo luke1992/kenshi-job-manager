@@ -196,6 +196,111 @@ sealed class BenchLines
 
     #endregion
 
+    #region Lines of sets
+
+    (CraftState State, Line Line, CraftJob Job)? Find(World world, string site, Guid id) =>
+        world.Machines.Find(site)?.Craft is { } state && state.Queue.Find(j => j.Bill?.Id == id) is { } job
+            && _benches.TryGetValue(site, out var lines) && lines.Find(l => l.Id == id) is { } line ? (state, line, job) : null;
+
+    /// <summary>
+    /// Whether a bench has a line.
+    /// </summary>
+    public bool Has(World world, string site, Guid id) => world.Machines.Find(site)?.Craft?.Queue.Exists(j => j.Bill?.Id == id) == true;
+
+    /// <summary>
+    /// The recipe of a line; null for one that is gone.
+    /// </summary>
+    public Meitou.Data.Gameplay.Construction.CraftOption? OptionOf(World world, string site, Guid id) =>
+        world.Machines.Find(site)?.Craft?.Queue.Find(j => j.Bill?.Id == id)?.Option;
+
+    /// <summary>
+    /// How many of what a line makes there are in its settlement, in the qualities it counts.
+    /// </summary>
+    public int Stock(World world, string site, Guid id) => Find(world, site, id) is var (state, line, job)
+        ? CraftBillSettings.CountStock(state.BillStock, state.GradedBillStock, job.Option.Kind, job.Option.Item, job.Option.Level, line.Paused ?? job.Bill!.Settings) : 0;
+
+    /// <summary>
+    /// How many a line with a number to make has made.
+    /// </summary>
+    public int Made(World world, string site, Guid id) =>
+        Find(world, site, id) is var (_, line, job) ? line.Total - (line.Paused ?? job.Bill!.Settings).Remaining : 0;
+
+    /// <summary>
+    /// Adds a line at the end of a bench's; false when it has no room or may not make that.
+    /// </summary>
+    public bool Add(World world, Machine machine, string recipe, Guid id, MakeMode mode, int amount, sbyte grade, bool exact)
+    {
+        if (machine.Craft is not { } state || world.SystemOf<ProductionSystem>() is not { } production) return false;
+
+        MakeBills(world, machine.Site, state);
+        production.QueueCraft(world, new QueueCraft(machine.Site, recipe)
+        {
+            BillId = id,
+            BillSettings = new CraftBillSettings("", amount, mode == MakeMode.Stock ? amount : null) { StockGrade = grade, ExactGrade = exact },
+            Tick = world.Tick,
+        });
+        Adopt(machine.Site, state);
+
+        return Has(world, machine.Site, id);
+    }
+
+    /// <summary>
+    /// Sets how many a line makes, the made ones included, and the qualities it counts; a paused one stays so.
+    /// </summary>
+    public void Set(World world, string site, Guid id, MakeMode mode, int amount, sbyte grade, bool exact)
+    {
+        if (Find(world, site, id) is not var (_, line, job)) return;
+
+        var old = line.Paused ?? job.Bill!.Settings;
+        int made = ModeOf(old) == MakeMode.Amount ? Math.Max(0, line.Total - old.Remaining) : 0;
+        if (mode == MakeMode.Amount) line.Total = Math.Max(amount, made);
+        var settings = (mode == MakeMode.Stock ? old with { StockTarget = amount, ResumeAt = null }
+            : old with { Remaining = line.Total - made, StockTarget = null, ResumeAt = null }) with { StockGrade = grade, ExactGrade = exact };
+        settings = settings.Normalize();
+        if (settings == old) return;
+
+        if (line.Paused is null) job.Bill = new(id, settings);
+        else line.Paused = settings;
+        world.SystemOf<ProductionSystem>()?.RefreshCraftBills(world);
+        world.Machines.Touch();
+    }
+
+    /// <summary>
+    /// The one character a line is for, by its lasting id; 0 for anyone.
+    /// </summary>
+    public ulong WorkerOf(World world, string site, Guid id) => Find(world, site, id) is var (_, line, _) ? line.Limits.Worker : 0;
+
+    /// <summary>
+    /// Gives a line to one character, or to anyone with 0.
+    /// </summary>
+    public void SetWorker(World world, string site, Guid id, ulong worker)
+    {
+        if (Find(world, site, id) is var (_, line, _)) line.Limits = line.Limits with { Worker = worker };
+    }
+
+    /// <summary>
+    /// Moves lines of a bench together to the top of its list or to the end, in the order given.
+    /// </summary>
+    public void Place(string site, IReadOnlyList<Guid> ids, bool top)
+    {
+        if (!_benches.TryGetValue(site, out var lines)) return;
+
+        Line[] moved = [.. ids.Select(id => lines.Find(l => l.Id == id)).OfType<Line>()];
+        lines.RemoveAll(l => moved.Contains(l));
+        lines.InsertRange(top ? 0 : lines.Count, moved);
+    }
+
+    /// <summary>
+    /// Takes a line off a bench.
+    /// </summary>
+    public void Remove(World world, string site, Guid id)
+    {
+        world.SystemOf<ProductionSystem>()?.CancelCraft(world, new CancelCraft(site, -1) { BillId = id, Tick = world.Tick });
+        if (world.Machines.Find(site)?.Craft is { } state) Adopt(site, state);
+    }
+
+    #endregion
+
     #region The regular look
 
     /// <summary>

@@ -17,12 +17,17 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// <summary>
     /// The version of the save data's layout.
     /// </summary>
-    const int SaveVersion = 7;
+    const int SaveVersion = 8;
 
     /// <summary>
     /// The layout before it, which held one job by priority without its role: still read.
     /// </summary>
     const int OneJobVersion = 6;
+
+    /// <summary>
+    /// The layout before the orders of sets: still read.
+    /// </summary>
+    const int NoSetsVersion = 7;
 
     /// <summary>
     /// Ticks between two looks at stocks, distances and new buildings: one second of game time.
@@ -48,6 +53,11 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// The production lines of the crafting benches.
     /// </summary>
     readonly BenchLines _benches = new();
+
+    /// <summary>
+    /// The production of the Loadout Manager mod's loadouts.
+    /// </summary>
+    readonly SetOrders _sets = new();
 
     /// <summary>
     /// The storages as the last look found them.
@@ -142,6 +152,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     {
         if (command is SetLine line)
         {
+            if (line.Change is LineChange.Mode or LineChange.Step && _sets.Owns(line.Line)) return;
+
             ulong only = 0;
             if (line.Change == LineChange.Worker && !line.Worker.IsNone)
             {
@@ -157,6 +169,12 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
             if (line.Line == Guid.Empty) _orders.Change(world, line, only);
             else _benches.Change(world, line, only);
+            return;
+        }
+
+        if (command is EditSet edit)
+        {
+            if (RosterPlace(world, world.Players.SeatOf(edit)?.Faction) is >= 0 and var at) _sets.Change(world, _benches, at, edit);
             return;
         }
 
@@ -363,6 +381,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         var stock = new StockCheck(world);
         _orders.Look(world, stock);
         _crew = new(world, (cold, k) => _workers.TryGetValue(cold.LastingId.Value, out var w) && w.Blocked.ContainsKey(Saved(world, cold.Jobs[k])));
+        _sets.Look(world, _benches, (faction, machine, now) => BestAt(world, faction, machine, now));
         _benches.Look(world, stock, _crew);
         if (_workers.Count == 0) return;
 
@@ -439,6 +458,28 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         }
 
         return _able[(machine.Site, kind)] = able;
+    }
+
+    /// <summary>
+    /// The character of a player faction with the highest level in a machine's skill, by its lasting id, <paramref name="now"/> among equals; 0 for
+    /// none. Those who work there, by a priority on its kind of work or a job on it, come before those who would never go.
+    /// </summary>
+    ulong BestAt(World world, int faction, Machine machine, ulong now)
+    {
+        var kind = WorkKinds.KindOf(machine.Data);
+        (bool Comes, int Level, bool Now, ulong Id) best = default;
+        for (int slot = 0; slot < world.Characters.HighWater; slot++)
+        {
+            if (world.Characters.Cold(slot) is not { DiedTick: < 0, Stats: not null } cold || world.Players.OfCharacter(cold)?.Index != faction
+                || Meitou.Simulation.Factions.SquadRegistry.IsAnimal(cold) || !GiveIds(world, world.Characters.IdOf(slot), [])) continue;
+
+            ulong id = cold.LastingId.Value;
+            bool comes = cold.Jobs.Exists(j => j.Site == machine.Site) || _workers.TryGetValue(id, out var worker) && worker.Priorities[(int)kind] > 0;
+            var one = (comes, WorkerLimits.LevelOf(cold, machine.Data.Stat), id == now, id);
+            if (best.Id == 0 || (one.comes, one.Item2, one.Item3).CompareTo((best.Comes, best.Level, best.Now)) > 0) best = one;
+        }
+
+        return best.Id;
     }
 
     /// <summary>
@@ -554,7 +595,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     #region View
 
     /// <inheritdoc/>
-    public object? Publish(World world) => _workers.Count == 0 && _kinds.Count == 0 && _orders.Empty && _benches.Empty && !Stations(world).Any()
+    public object? Publish(World world) => _workers.Count == 0 && _kinds.Count == 0 && _orders.Empty && _benches.Empty && _sets.View is null && !Stations(world).Any()
         ? null : _view ??= View(world);
 
     /// <summary>
@@ -627,7 +668,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         StationView[] stations = [.. Stations(world)];
 
-        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations), Materials(world));
+        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations), Materials(world), _sets.View);
     }
 
     #endregion
@@ -673,6 +714,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         _orders.Write(writer);
         _benches.Write(writer);
+        _sets.Write(writer);
     }
 
     /// <inheritdoc/>
@@ -680,7 +722,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     {
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         int version = reader.ReadInt32();
-        if (version is not (SaveVersion or OneJobVersion)) throw new InvalidDataException($"Job Manager save data of version {version}; this mod reads up to {SaveVersion}");
+        if (version is not (SaveVersion or NoSetsVersion or OneJobVersion)) throw new InvalidDataException($"Job Manager save data of version {version}; this mod reads up to {SaveVersion}");
 
         _workers.Clear();
         _kinds.Clear();
@@ -721,6 +763,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         _orders.Read(reader);
         _benches.Read(reader);
+        if (version == SaveVersion) _sets.Read(reader);
+        else _sets.Clear();
     }
 
     /// <inheritdoc/>
@@ -747,6 +791,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         _orders.Hash(ref hasher);
         _benches.Hash(ref hasher);
+        _sets.Hash(ref hasher);
     }
 
     static void Hash(ref StateHasher hasher, JobRule rule)

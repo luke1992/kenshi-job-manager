@@ -19,12 +19,13 @@ public sealed class JobManagerMod : IMod
         context.RegisterCommand("set-up-all", new SetUpAllCodec(), (world, command) => world.Players.SeatOf(command) is not null);
         context.RegisterCommand("set-line", new SetLineCodec(), (world, command) => world.Players.SeatOf(command) is not null);
         context.RegisterCommand("paste-lines", new PasteLinesCodec(), (world, command) => world.Players.SeatOf(command) is not null);
+        context.RegisterCommand("edit-set", new EditSetCodec(), (world, command) => world.Players.SeatOf(command) is not null);
         ReservedJob.Hide(context.Harmony);
         ProductionCount.Watch(context.Harmony);
         context.RegisterSnapshotExtra("workers", new WorkersViewCodec());
         context.RegisterSnapshotExtra("crew", new CrewViewCodec());
 
-        var production = new ProductionTab();
+        var production = new ProductionTab(context);
         var priorities = new PriorityWindow(context, production);
         priorities.Register();
         new JobWindow(context, priorities).Register();

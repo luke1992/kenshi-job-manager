@@ -7,6 +7,8 @@ A code mod for [MeitouClient](https://github.com/VlcekM/MeitouClient) (not for t
 - **Job settings**: pause, groups, stock limit, farthest distance.
 - **Work priorities** per character, listed by squad with everyone's skill levels, used when its own jobs have nothing to do. One button sets everyone up by skill.
 - **Crew page**: what every character does now, what comes next, and why the idle ones have nothing to do. Open it with **Ctrl+K**.
+- **Sets**: with [Loadout Manager](https://github.com/luke1992/kenshi-loadout-manager), make whole loadouts: a number, a stock to keep, or without end,
+  at the top or the end of the benches' queues, and each piece by its best crafter.
 
 Open it with the **PRIO** and **MACH** buttons at the bottom right, from the overview's Crafting tab, the **Job manager** button by the job list, or **Ctrl+J**.
 

@@ -47,7 +47,7 @@ sealed class ProductionTab
     /// <summary>
     /// How a machine or a line stands, in the order the list by state goes.
     /// </summary>
-    enum Stand
+    internal enum Stand
     {
         Problem,
         Waiting,
@@ -86,12 +86,19 @@ sealed class ProductionTab
         Machines,
         Priorities,
         Crew,
+        Sets,
     }
 
     static readonly string[] Pages = ["Machines", "Priorities", "Crew"];
 
+    /// <summary>
+    /// The pages while the Loadout Manager mod is there.
+    /// </summary>
+    static readonly string[] PagesWithSets = [.. Pages, "Sets"];
+
     readonly PriorityScreen _priorities = new();
     readonly CrewScreen _crew = new();
+    readonly SetScreen _sets;
     Page _page;
 
     /// <summary>
@@ -103,6 +110,8 @@ sealed class ProductionTab
     /// The bench the game had chosen last: another one means the player opened the tab from that bench's window.
     /// </summary>
     string? _gameChoice;
+
+    public ProductionTab(ModContext context) => _sets = new(context, Choose);
 
     #region In the game's place
 
@@ -204,14 +213,18 @@ sealed class ProductionTab
         }
 
         float bar = 24f * s;
-        var page = (Page)canvas.SegmentedSwitch(PageId, new(r.X, r.Y, 390f * s, bar), Pages, (int)_page);
+        var sets = SetScreen.SetsOf(player);
+        string[] pages = sets is null ? Pages : PagesWithSets;
+        if ((int)_page >= pages.Length) _page = Page.Machines;
+        var page = (Page)canvas.SegmentedSwitch(PageId, new(r.X, r.Y, 130f * pages.Length * s, bar), pages, (int)_page);
         if (page != _page) Leave(canvas);
         _page = page;
         r = new(r.X, r.Y + bar + 9f * s, r.Width, r.Height - bar - 9f * s);
         if (_page != Page.Machines)
         {
             if (_page == Page.Priorities) _priorities.Draw(canvas, player, r, s);
-            else _crew.Draw(canvas, player, r, s);
+            else if (_page == Page.Crew) _crew.Draw(canvas, player, r, s);
+            else _sets.Draw(canvas, player, sets!, r, s);
             return;
         }
 
@@ -348,7 +361,7 @@ sealed class ProductionTab
         _ => Text.Of("Working"),
     };
 
-    static Vector4 ColourOf(KitCanvas canvas, Stand stand) => stand switch
+    internal static Vector4 ColourOf(KitCanvas canvas, Stand stand) => stand switch
     {
         Stand.Problem => canvas.Tokens.BadBright,
         Stand.Waiting => canvas.Tokens.Main,
@@ -534,6 +547,9 @@ sealed class ProductionTab
     {
         if (!ReferenceEquals(_copiedIn, player.Session)) _copied = [];
 
+        // The lines of sets stay with their set.
+        var ofSets = SetScreen.SetsOf(player)?.SelectMany(set => set.Pieces).Select(p => p.Line).ToHashSet() ?? [];
+        lines = [.. lines.Where(l => !ofSets.Contains(l.Id))];
         float width = (r.Width - 4f * s) / 2;
         if (canvas.ForgedButton(KitMotion.Id(Scope + 24), new(r.X, r.Y, width, r.Height), "Copy queue", disabled: lines.Count == 0, fontSize: 11f,
             uppercase: false, tooltip: Text.Of("Copy these lines for another machine")))
@@ -591,9 +607,21 @@ sealed class ProductionTab
             player.Say(new SetLine(machine.Site, line.Id, change, value) { Tick = player.Session.CommandTick });
 
         float y = r.Y + 28f * s, h = 24f * s;
-        int mode = canvas.SegmentedSwitch(Id(8, line, index), new(r.X + 8f * s, y, 230f * s, h), Modes, (int)line.Mode);
-        if (mode != (int)line.Mode) Send(LineChange.Mode, mode);
-        if (line.Mode != MakeMode.Unlimited)
+        var set = line.Id == Guid.Empty ? null : SetScreen.SetsOf(player)?.FirstOrDefault(set => set.Pieces.Any(p => p.Line == line.Id));
+        if (set is not null)
+        {
+            // How many are made, and of what, is the set's: here its line is put in order, paused and limited.
+            string wanted = Text.Of(line.Mode == MakeMode.Stock ? "Set {1}: {2} of {3} in stock" : "Set {1}: {2} of {3} made", set.Name, line.Have, line.Amount);
+            if (canvas.ForgedButton(Id(30, line, index), new(r.X + 8f * s, y, 368f * s, h), wanted, fontSize: 11.5f, uppercase: false,
+                tooltip: Text.Of("Part of a set. Click to change how many are made"))) s_shown!._page = Page.Sets;
+        }
+        else
+        {
+            int mode = canvas.SegmentedSwitch(Id(8, line, index), new(r.X + 8f * s, y, 230f * s, h), Modes, (int)line.Mode);
+            if (mode != (int)line.Mode) Send(LineChange.Mode, mode);
+        }
+
+        if (set is null && line.Mode != MakeMode.Unlimited)
         {
             int by = canvas.StepperPill(Id(9, line, index), new(r.X + 246f * s, y, 130f * s, h), Text.Of("{1}/{2}", line.Have, line.Amount), true, true,
                 Text.Of(line.Mode == MakeMode.Stock ? "In the outpost / wanted: in storage, in machines and on their way. Shift: 10 at a time" : "Made / wanted. Shift: 10 at a time"), false);
@@ -603,10 +631,14 @@ sealed class ProductionTab
         float right = r.X + r.Width - 8f * s;
         if (machine.Craft is not null)
         {
+            if (set is null)
+            {
+                right -= 28f * s;
+                if (canvas.ForgedButton(Id(10, line, index), new(right + 4f * s, y, 24f * s, h), "x", danger: true, fontSize: 11f, uppercase: false, tooltip: Text.Of("Remove")))
+                    player.Say(new CancelCraft(machine.Site, -1) { BillId = line.Id, Tick = player.Session.CommandTick });
+            }
+
             right -= 24f * s;
-            if (canvas.ForgedButton(Id(10, line, index), new(right, y, 24f * s, h), "x", danger: true, fontSize: 11f, uppercase: false, tooltip: Text.Of("Remove")))
-                player.Say(new CancelCraft(machine.Site, -1) { BillId = line.Id, Tick = player.Session.CommandTick });
-            right -= 28f * s;
             if (index + 1 < count && canvas.ForgedChevronButton(Id(11, line, index), new(right, y, 24f * s, h), up: false, tooltip: Text.Of("Lower priority")))
                 Send(LineChange.Move, 1);
             right -= 28f * s;
@@ -682,7 +714,7 @@ sealed class ProductionTab
     /// <summary>
     /// How a bench's line stands, in words.
     /// </summary>
-    static (string Text, Stand Stand) StateOf(MachineSnapshot machine, LineView line, CraftOptionView? option)
+    internal static (string Text, Stand Stand) StateOf(MachineSnapshot machine, LineView line, CraftOptionView? option)
     {
         switch (line.State)
         {
