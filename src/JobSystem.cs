@@ -1,0 +1,602 @@
+using System.Numerics;
+using System.Text;
+using Meitou.Modding;
+using Meitou.Simulation;
+using Meitou.Simulation.Ai;
+using Meitou.Simulation.Production;
+
+namespace JobManager;
+
+/// <summary>
+/// Keeps what is set on the characters' jobs, makes the AI pass over those that are to wait, and finds work by priority for those whose own jobs leave them free. A job
+/// passed over stays in its place in the list; the character takes the next one that can run. Changed in the serial phases only.
+/// </summary>
+sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter, IProductionHold, ISnapshotSource, IModSaveData,
+    IStateHashed
+{
+    /// <summary>
+    /// The version of the save data's layout.
+    /// </summary>
+    const int SaveVersion = 6;
+
+    /// <summary>
+    /// Ticks between two looks at stocks, distances and new buildings: one second of game time.
+    /// </summary>
+    const int LookEvery = 30;
+
+    /// <summary>
+    /// What is set, by the character's lasting id.
+    /// </summary>
+    readonly Dictionary<ulong, Worker> _workers = [];
+
+    /// <summary>
+    /// Room and distance of each kind of work, by the player faction's place in the world's roster.
+    /// </summary>
+    readonly SortedDictionary<int, JobRule[]> _kinds = [];
+
+    /// <summary>
+    /// The orders on machines.
+    /// </summary>
+    readonly MachineOrders _orders = new();
+
+    /// <summary>
+    /// The production lines of the crafting benches.
+    /// </summary>
+    readonly BenchLines _benches = new();
+
+    /// <summary>
+    /// The storages as the last look found them.
+    /// </summary>
+    StockCheck? _stock;
+
+    /// <summary>
+    /// Who could work at the benches, as the last look found it.
+    /// </summary>
+    Crew? _crew;
+
+    /// <summary>
+    /// Commands that came while no lasting id could be given (between a save made in pause and the next tick), applied at the next inputs.
+    /// </summary>
+    readonly List<SimCommand> _waiting = [];
+
+    /// <summary>
+    /// Whether the next inputs look again whatever the tick: after a load or a command.
+    /// </summary>
+    bool _look = true;
+
+    /// <summary>
+    /// The view last published; null when something changed since.
+    /// </summary>
+    WorkersView? _view;
+
+    #region Commands
+
+    /// <inheritdoc/>
+    public void Inputs(World world, IReadOnlyList<SimCommand> commands)
+    {
+        if (_waiting.Count > 0)
+        {
+            var waiting = _waiting.ToArray();
+            _waiting.Clear();
+            foreach (var command in waiting) Apply(world, command);
+        }
+
+        foreach (var command in commands)
+        {
+            TakeOver(world, command);
+            Apply(world, command);
+        }
+
+        // The game's own systems ran first: a job this batch took off a list is noticed now, also while the clock is stopped.
+        bool now = commands.Count > 0;
+        if (now || _look) Look(world);
+        FindWork(world, everyone: now);
+    }
+
+    /// <summary>
+    /// A job the player gives that the character does by priority already: the game refused it as listed, so it becomes the player's.
+    /// </summary>
+    static void TakeOver(World world, SimCommand command)
+    {
+        var (ordered, site, characters) = command switch
+        {
+            AddJob add => (add.Type, add.Site, add.Characters),
+            AddOrderJob add => (add.Ordered, null, add.Characters),
+            _ => default((Meitou.Data.Gameplay.Ai.TaskType, string?, IReadOnlyList<CharacterId>?)),
+        };
+        if (characters is null || PermaJobs.JobOf(ordered) is not { } type) return;
+
+        foreach (var id in world.Ordered(command, characters))
+        {
+            if (!world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { } cold) continue;
+            if (ReservedJob.IndexIn(cold) is >= 0 and var at && cold.Jobs[at].Type == type && (site is null || cold.Jobs[at].Site == site))
+                ReservedJob.Unmark(cold, at);
+        }
+    }
+
+    /// <inheritdoc/>
+    public void SlowWorld(World world)
+    {
+        if (world.Tick % LookEvery == 0) _look = true;
+    }
+
+    /// <summary>
+    /// Carries out one of the mod's commands; any other is left alone.
+    /// </summary>
+    void Apply(World world, SimCommand command)
+    {
+        if (command is SetLine line)
+        {
+            ulong only = 0;
+            if (line.Change == LineChange.Worker && !line.Worker.IsNone)
+            {
+                if (!Seats.May(world, line, line.Worker)) return;
+                if (!GiveIds(world, line.Worker, []))
+                {
+                    _waiting.Add(line);
+                    return;
+                }
+
+                only = LastingIdOf(world, line.Worker);
+            }
+
+            if (line.Line == Guid.Empty) _orders.Change(world, line, only);
+            else _benches.Change(world, line, only);
+            return;
+        }
+
+        if (command is SetKind of && Enum.IsDefined(of.Kind) && of.Setting is JobSetting.WhileRoom or JobSetting.Reach)
+        {
+            if (RosterPlace(world, world.Players.SeatOf(of)?.Faction) is >= 0 and var place)
+                KindsOf(place)[(int)of.Kind] = KindsOf(place)[(int)of.Kind].With(of.Setting, of.Value);
+            return;
+        }
+
+        CharacterId character;
+        if (command is SetJobs set && Enum.IsDefined(set.Setting)) character = set.Character;
+        else if (command is SetPriority to && Enum.IsDefined(to.Kind)) character = to.Character;
+        else return;
+
+        if (!Seats.May(world, command, character)) return;
+        if (!world.Characters.TryResolveNext(character, out int slot) || world.Characters.Cold(slot) is not { } cold) return;
+
+        if (!GiveIds(world, character, cold.Jobs))
+        {
+            _waiting.Add(command);
+            return;
+        }
+
+        if (!_workers.TryGetValue(cold.LastingId.Value, out var worker)) _workers[cold.LastingId.Value] = worker = new();
+        if (command is SetJobs jobs) Change(world, cold, worker, jobs);
+        else if (command is SetPriority priority) Change(cold, worker, priority);
+        _look = true;
+    }
+
+    static void Change(World world, CharacterCold cold, Worker worker, SetJobs command)
+    {
+        var named = command.Jobs.ToHashSet();
+        foreach (var job in cold.Jobs)
+        {
+            if (!named.Contains(JobRef.Of(job))) continue;
+            if (command.Setting == JobSetting.StopAt && !JobRule.HasStock(job.Type)) continue;
+
+            var name = Saved(world, job);
+            worker[name] = worker[name].With(command.Setting, command.Value);
+        }
+
+        DecisionSystem.Request(cold);
+    }
+
+    static void Change(CharacterCold cold, Worker worker, SetPriority command)
+    {
+        worker.Priorities[(int)command.Kind] = (byte)Math.Clamp(command.Priority, 0, SetPriority.Last);
+
+        // As giving a job does: with the jobs switch off nothing would be worked.
+        if (command.Priority > 0) Meitou.Simulation.Player.Orders.SetJobs(cold, true);
+    }
+
+    /// <summary>
+    /// The settings of each kind of work of a player faction.
+    /// </summary>
+    JobRule[] KindsOf(int place) => _kinds.TryGetValue(place, out var kinds) ? kinds : _kinds[place] = new JobRule[WorkKinds.Count];
+
+    /// <summary>
+    /// A player faction's place in the roster; -1 for none.
+    /// </summary>
+    static int RosterPlace(World world, Meitou.Simulation.Player.PlayerFaction? faction)
+    {
+        for (int i = 0; faction is not null && i < world.Players.Factions.Count; i++)
+            if (ReferenceEquals(world.Players.Factions[i], faction)) return i;
+
+        return -1;
+    }
+
+    /// <summary>
+    /// Gives the character and those its jobs follow their lasting ids; false when the game gives none now (a save is being made).
+    /// </summary>
+    static bool GiveIds(World world, CharacterId character, IEnumerable<PermaJob> jobs)
+    {
+        try
+        {
+            GiveId(world, character);
+            foreach (var job in jobs) GiveId(world, job.Character);
+
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Gives <paramref name="character"/> a lasting id unless it has one, which needs no asking.
+    /// </summary>
+    static void GiveId(World world, CharacterId character)
+    {
+        if (!character.IsNone && LastingIdOf(world, character) == 0) world.LastingIds.GetOrGive(character);
+    }
+
+    #endregion
+
+    #region The AI's choice
+
+    /// <inheritdoc/>
+    public void Register(ChooserRegistry chooser) => chooser.DesireFilter(this);
+
+    /// <inheritdoc/>
+    public float Desire(World world, in GoalDesireAsk ask)
+    {
+        if (ask.Kind != GoalDesireKind.Job) return ask.Desire;
+        if (!world.Characters.TryResolveNext(ask.Character, out int slot) || world.Characters.Cold(slot) is not { } cold) return ask.Desire;
+        if (ask.Job < 0 || ask.Job >= cold.Jobs.Count) return ask.Desire;
+        if (cold.Jobs[ask.Job] is { Type: Meitou.Data.Gameplay.Ai.TaskType.OperateMachinery, Site: { } site } && !Fits(world, site, cold)) return 0;
+        if (!_workers.TryGetValue(cold.LastingId.Value, out var worker) || worker.Blocked.Count == 0) return ask.Desire;
+
+        return worker.Blocked.ContainsKey(Saved(world, cold.Jobs[ask.Job])) ? 0 : ask.Desire;
+    }
+
+    /// <inheritdoc/>
+    public bool Holds(World world, in ProductionHoldAsk ask) => _orders.Holds(ask.Site, ask.Item);
+
+    /// <summary>
+    /// Whether the character may work what the machine at <paramref name="site"/> makes now. Any thread.
+    /// </summary>
+    public bool Fits(World world, string site, CharacterCold cold) =>
+        world.Machines.Find(site) is not { } machine || (machine.Craft is null ? _orders.Fits(machine, cold) : _benches.Fits(machine, cold));
+
+    /// <summary>
+    /// A bench finished a piece: which line is next is looked at before it goes on.
+    /// </summary>
+    public void Finished() => _look = true;
+
+    /// <summary>
+    /// Counts what a machine just made; an order done with it stops the machine at the next inputs.
+    /// </summary>
+    public void Made(string site, string item, int count) => _look |= _orders.Made(site, item, count);
+
+    #endregion
+
+    #region The regular look
+
+    /// <summary>
+    /// Brings every character's list and passed over jobs up to date. A character out of the world keeps what it has.
+    /// </summary>
+    void Look(World world)
+    {
+        _look = false;
+        _view = null;
+        _stock = null;
+        var stock = new StockCheck(world);
+        _orders.Look(world, stock);
+        _crew = new(world, (cold, k) => _workers.TryGetValue(cold.LastingId.Value, out var w) && w.Blocked.ContainsKey(Saved(world, cold.Jobs[k])));
+        _benches.Look(world, stock, _crew);
+        if (_workers.Count == 0) return;
+
+        _stock = stock;
+        foreach (var (character, worker) in _workers.OrderBy(w => w.Key).ToArray())
+        {
+            var id = world.LastingIds.Find(new(character));
+            if (id.IsNone || !world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { } cold) continue;
+
+            Remember(cold, worker);
+            Tidy(world, cold, worker);
+            worker.Blocked = BlockedNow(world, slot, cold, worker, stock);
+            if (worker.Empty) _workers.Remove(character);
+        }
+    }
+
+    /// <summary>
+    /// Looks for work by priority for the characters whose turn it is, a part of them each tick, or for <paramref name="everyone"/>.
+    /// </summary>
+    void FindWork(World world, bool everyone)
+    {
+        if (_stock is null) return;
+
+        Fallback? fallback = null;
+        foreach (var (character, worker) in _workers.OrderBy(w => w.Key))
+        {
+            if (!everyone && (world.Tick + (long)(character % LookEvery)) % LookEvery != 0) continue;
+
+            var id = world.LastingIds.Find(new(character));
+            if (id.IsNone || !world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { } cold) continue;
+
+            // Counted again after each change, so two characters looking in the same tick do not take the same place.
+            fallback = new(world, _stock, Sent(world), WouldFit);
+            var before = worker.Doing;
+            fallback.Look(slot, cold, worker, KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold)))));
+            worker.Doing = ReservedJob.IndexIn(cold) is >= 0 and var at ? Saved(world, cold.Jobs[at]) : null;
+            if (worker.Doing == before) continue;
+
+            // Whom a bench can count on changed, and so may its line.
+            _view = null;
+            _look = true;
+        }
+    }
+
+    /// <summary>
+    /// Whether sending the character to the machine makes sense by the limits on its lines.
+    /// </summary>
+    bool WouldFit(Machine machine, CharacterCold cold) =>
+        machine.Craft is null ? _orders.Fits(machine, cold) : _benches.WouldFit(machine, cold, _crew!);
+
+    /// <summary>
+    /// How many characters the priorities sent to each building.
+    /// </summary>
+    Dictionary<string, int> Sent(World world)
+    {
+        var sent = new Dictionary<string, int>();
+        foreach (var worker in _workers.Values)
+            if (worker.Doing is { Site.Length: > 0 } job) sent[job.Site] = sent.GetValueOrDefault(job.Site) + 1;
+
+        return sent;
+    }
+
+    /// <summary>
+    /// After a load: the job the priorities had given came back as one of the list's, and gets its mark again.
+    /// </summary>
+    static void Remember(CharacterCold cold, Worker worker)
+    {
+        if (worker.Doing is not { } doing || ReservedJob.IndexIn(cold) >= 0) return;
+
+        int at = cold.Jobs.FindLastIndex(j => (int)j.Type == doing.Type && (j.Site ?? "") == doing.Site);
+        if (worker.Loaded && at >= 0) cold.Jobs[at] = ReservedJob.Mark(cold.Jobs[at]);
+        worker.Loaded = false;
+        if (at < 0) worker.Doing = null;
+    }
+
+    /// <summary>
+    /// Forgets what was set on jobs taken off the list, so the same job given again starts afresh.
+    /// </summary>
+    static void Tidy(World world, CharacterCold cold, Worker worker)
+    {
+        // After a load a follow job may not have found its character yet: nothing of this list is forgotten until it has.
+        if (cold.Jobs.Any(j => PermaJobs.Follows(j.Type) && (j.Character.IsNone || LastingIdOf(world, j.Character) == 0))) return;
+
+        int reserved = ReservedJob.IndexIn(cold);
+        var listed = cold.Jobs.Where((_, i) => i != reserved).Select(j => Saved(world, j)).ToHashSet();
+        foreach (var job in worker.Rules.Keys.ToArray())
+            if (!listed.Contains(job)) worker.Rules.Remove(job);
+    }
+
+    /// <summary>
+    /// What the stock settings of <paramref name="rule"/> say of a job with these goods; nothing for a job without goods.
+    /// </summary>
+    internal static JobBlock StockBlock(JobRule rule, (int Stock, bool Room)? goods) =>
+        rule.StopAt > 0 && goods?.Stock >= rule.StopAt ? JobBlock.Enough
+            : rule.WhileRoom && goods?.Room == false ? JobBlock.NoRoom
+            : JobBlock.None;
+
+    static Dictionary<SavedJob, JobBlock> BlockedNow(World world, int slot, CharacterCold cold, Worker worker, StockCheck stock)
+    {
+        var blocked = new Dictionary<SavedJob, JobBlock>();
+        worker.Stock.Clear();
+        for (int i = 0; i < cold.Jobs.Count; i++)
+        {
+            var name = Saved(world, cold.Jobs[i]);
+            var rule = worker[name];
+            if (!rule.Limits) continue;
+
+            var goods = rule.StopAt > 0 || rule.WhileRoom ? stock.Of(cold.Jobs[i]) : null;
+            if (rule.StopAt > 0 && goods is { } counted) worker.Stock[name] = counted.Stock;
+
+            var block = rule.Paused ? JobBlock.Paused
+                : StockBlock(rule, goods) is not JobBlock.None and var full ? full
+                : rule.Reach > 0 && !Runs(cold, i) && Beyond(world, slot, cold.Jobs[i], rule.Reach) ? JobBlock.TooFar
+                : JobBlock.None;
+            if (block != JobBlock.None) blocked[name] = block;
+        }
+
+        return blocked;
+    }
+
+    /// <summary>
+    /// Whether the character is on job <paramref name="index"/>: the distance counts when it is picked, so a haul from afar is not dropped halfway.
+    /// </summary>
+    static bool Runs(CharacterCold cold, int index) => cold.Running is { Source: TaskSource.Job, Implicit: false } run && run.Job == index;
+
+    /// <summary>
+    /// Whether the job's building or character is farther than <paramref name="reach"/>; false for a job on neither.
+    /// </summary>
+    static bool Beyond(World world, int slot, PermaJob job, int reach)
+    {
+        Vector3 target;
+        if (job.Site is { } id && world.Buildings.Find(id) is { } site) target = site.Position;
+        else if (!job.Character.IsNone && world.Characters.TryResolveNext(job.Character, out int other)) target = world.Characters.Next[other].Position;
+        else return false;
+
+        return Vector3.DistanceSquared(target, world.Characters.Next[slot].Position) > (float)reach * reach;
+    }
+
+    /// <summary>
+    /// The lasting id a character has; 0 for none.
+    /// </summary>
+    static ulong LastingIdOf(World world, CharacterId id) =>
+        !id.IsNone && world.Characters.TryResolveNext(id, out int slot) ? world.Characters.Cold(slot)?.LastingId.Value ?? 0 : 0;
+
+    /// <summary>
+    /// The name <paramref name="job"/> is kept under.
+    /// </summary>
+    static SavedJob Saved(World world, PermaJob job) => new((int)job.Type, job.Site ?? "", LastingIdOf(world, job.Character));
+
+    #endregion
+
+    #region View
+
+    /// <inheritdoc/>
+    public object? Publish(World world) => _workers.Count == 0 && _kinds.Count == 0 && _orders.Empty && _benches.Empty && !Skills(world).Any()
+        ? null : _view ??= View(world);
+
+    /// <summary>
+    /// The skills of the players' machines that use one.
+    /// </summary>
+    static IEnumerable<SkillView> Skills(World world) =>
+        world.Machines.All.Where(m => m.Data.Stat > 0 && (m.Craft is not null || m.Output is not null)
+            && world.Buildings.Find(m.Site) is { Complete: true } site && world.Players.IsHuman(site.Owner)).Select(m => new SkillView(m.Site, m.Data.Stat));
+
+    WorkersView View(World world)
+    {
+        var workers = new List<WorkerView>();
+        foreach (var (character, worker) in _workers.OrderBy(w => w.Key))
+        {
+            var id = world.LastingIds.Find(new(character));
+            if (id.IsNone || !world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { } cold) continue;
+
+            var jobs = new List<JobView>();
+            foreach (var job in cold.Jobs)
+            {
+                var name = Saved(world, job);
+                if (worker.Rules.TryGetValue(name, out var rule))
+                    jobs.Add(new(JobRef.Of(job), rule, worker.Blocked.GetValueOrDefault(name), worker.Stock.GetValueOrDefault(name, -1)));
+            }
+
+            JobRef? doing = ReservedJob.IndexIn(cold) is >= 0 and var at ? JobRef.Of(cold.Jobs[at]) : null;
+            workers.Add(new(id, [.. worker.Priorities], jobs, doing));
+        }
+
+        var kinds = _kinds.Where(k => k.Key < world.Players.Factions.Count)
+            .Select(k => new KindsView(world.Players.Factions[k.Key].Index, [.. k.Value])).ToArray();
+
+        return new(workers, kinds, _orders.View(world), _benches.View(world), [.. Skills(world)]);
+    }
+
+    #endregion
+
+    #region Save and hash
+
+    /// <inheritdoc/>
+    public void Write(Stream stream)
+    {
+        using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+        writer.Write(SaveVersion);
+        writer.Write(_workers.Count);
+        foreach (var (character, worker) in _workers.OrderBy(w => w.Key))
+        {
+            writer.Write(character);
+            writer.Write((byte)WorkKinds.Count);
+            writer.Write(worker.Priorities);
+            writer.Write(worker.Rules.Count);
+            foreach (var (job, rule) in worker.Rules.OrderBy(r => r.Key))
+            {
+                writer.Write(job.Type);
+                writer.Write(job.Site);
+                writer.Write(job.Target);
+                rule.Write(writer);
+            }
+
+            writer.Write(worker.Doing is not null);
+            if (worker.Doing is not { } doing) continue;
+            writer.Write(doing.Type);
+            writer.Write(doing.Site);
+        }
+
+        writer.Write(_kinds.Count);
+        foreach (var (place, kinds) in _kinds)
+        {
+            writer.Write(place);
+            writer.Write((byte)kinds.Length);
+            foreach (var rule in kinds) rule.Write(writer);
+        }
+
+        _orders.Write(writer);
+        _benches.Write(writer);
+    }
+
+    /// <inheritdoc/>
+    public void Read(Stream stream)
+    {
+        using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
+        int version = reader.ReadInt32();
+        if (version != SaveVersion) throw new InvalidDataException($"Job Manager save data of version {version}; this mod reads {SaveVersion}");
+
+        _workers.Clear();
+        _kinds.Clear();
+        _view = null;
+        _look = true;
+        for (int left = reader.ReadInt32(); left > 0; left--)
+        {
+            var worker = _workers[reader.ReadUInt64()] = new();
+            byte[] priorities = reader.ReadBytes(reader.ReadByte());
+            for (int k = 0; k < Math.Min(priorities.Length, WorkKinds.Count); k++) worker.Priorities[k] = Math.Min(priorities[k], (byte)SetPriority.Last);
+            for (int rules = reader.ReadInt32(); rules > 0; rules--)
+            {
+                var job = new SavedJob(reader.ReadInt32(), reader.ReadString(), reader.ReadUInt64());
+                worker[job] = JobRule.Read(reader);
+            }
+
+            if (!reader.ReadBoolean()) continue;
+            worker.Doing = new(reader.ReadInt32(), reader.ReadString(), 0);
+            worker.Loaded = true;
+        }
+
+        for (int left = reader.ReadInt32(); left > 0; left--)
+        {
+            var kinds = KindsOf(reader.ReadInt32());
+            int count = reader.ReadByte();
+            for (int k = 0; k < count; k++)
+            {
+                var rule = JobRule.Read(reader);
+                if (k < kinds.Length) kinds[k] = rule;
+            }
+        }
+
+        _orders.Read(reader);
+        _benches.Read(reader);
+    }
+
+    /// <inheritdoc/>
+    public void Hash(ref StateHasher hasher)
+    {
+        foreach (var (character, worker) in _workers.OrderBy(w => w.Key))
+        {
+            hasher.Add(character);
+            foreach (byte priority in worker.Priorities) hasher.Add((int)priority);
+            foreach (var (job, rule) in worker.Rules.OrderBy(r => r.Key))
+            {
+                hasher.Add(job.Type);
+                foreach (char c in job.Site) hasher.Add((int)c);
+                hasher.Add(job.Target);
+                Hash(ref hasher, rule);
+            }
+        }
+
+        foreach (var (place, kinds) in _kinds)
+        {
+            hasher.Add(place);
+            foreach (var rule in kinds) Hash(ref hasher, rule);
+        }
+
+        _orders.Hash(ref hasher);
+        _benches.Hash(ref hasher);
+    }
+
+    static void Hash(ref StateHasher hasher, JobRule rule)
+    {
+        hasher.Add(rule.Flags);
+        hasher.Add(rule.Group);
+        hasher.Add(rule.StopAt);
+        hasher.Add(rule.Reach);
+    }
+
+    #endregion
+}

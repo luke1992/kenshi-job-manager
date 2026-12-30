@@ -1,0 +1,30 @@
+using Meitou.Modding;
+using Meitou.Simulation;
+
+namespace JobManager;
+
+/// <summary>
+/// The mod's entry point.
+/// </summary>
+public sealed class JobManagerMod : IMod
+{
+    /// <inheritdoc/>
+    public void Initialize(ModContext context)
+    {
+        context.AddSystem("jobs", _ => new JobSystem(), SystemAnchor.End);
+        context.RegisterCommand("set-jobs", new SetJobsCodec(), (world, command) => Seats.May(world, command, command.Character));
+        context.RegisterCommand("set-priority", new SetPriorityCodec(), (world, command) => Seats.May(world, command, command.Character));
+        context.RegisterCommand("set-kind", new SetKindCodec(), (world, command) => world.Players.SeatOf(command) is not null);
+        context.RegisterCommand("set-line", new SetLineCodec(), (world, command) => world.Players.SeatOf(command) is not null);
+        ReservedJob.Hide(context.Harmony);
+        ProductionCount.Watch(context.Harmony);
+        context.RegisterSnapshotExtra("workers", new WorkersViewCodec());
+
+        var priorities = new PriorityWindow(context);
+        priorities.Register();
+        new JobWindow(context, priorities).Register();
+        var production = new ProductionTab();
+        ProductionTab.Replace(context.Harmony, production);
+        context.AddUi(new MachinePanel(context, production));
+    }
+}

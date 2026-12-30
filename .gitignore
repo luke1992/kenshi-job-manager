@@ -1,0 +1,4 @@
+bin/
+obj/
+mod/JobManager/JobManager.dll
+.playtest/
