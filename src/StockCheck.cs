@@ -204,7 +204,8 @@ sealed class StockCheck(World world)
     /// </summary>
     Machine? CarriedFor(ProductionSystem production, CharacterCold cold, ItemInstance item)
     {
-        if (cold is { HaulSite: { } to, HaulFetch: null } && (cold.HaulTo ?? to) == to && world.Machines.Find(to) is { } target
+        // Also while it stops at other machines on the way (HaulClaims), which the game's own haulers never do.
+        if (cold is { HaulSite: { } to, HaulFetch: null } && world.Machines.Find(cold.HaulTo ?? to) is { } target
             && ProductionSystem.Brings(world, cold, target, item)) return target;
 
         var at = cold.OperateSite is { } place ? world.Machines.Find(place) : null;

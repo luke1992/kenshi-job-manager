@@ -13,13 +13,14 @@ namespace JobManager;
 /// <see cref="WorkKinds.Order"/>, that has something to do now, at the station whose skill the character is best at, then the building with the fewest
 /// workers sent, then the fewest who could work there, then the nearest. Serial phases only.
 /// </summary>
-sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string, int> sent, Func<Machine, CharacterCold, bool> wouldFit,
+sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string, int> sent, HaulClaims claims, Func<Machine, CharacterCold, bool> wouldFit,
     Func<Machine, WorkKind, int> ableAt)
 {
     /// <summary>
-    /// A job that may be given, with what it is ranked by within its kind.
+    /// A job that may be given, with what it is ranked by within its kind. The way is the distance to its building, or for a haul to a storage the one
+    /// to the goods and on to it.
     /// </summary>
-    readonly record struct Candidate(PermaJob Job, WorkKind Kind, int Level, int Sent, int Able, float DistanceSquared)
+    readonly record struct Candidate(PermaJob Job, WorkKind Kind, int Level, int Sent, int Able, float DistanceSquared, float Way)
     {
         /// <summary>
         /// Whether it is worth leaving the station of <paramref name="here"/> for: nobody was sent to it, and the character is better at it, or as
@@ -242,7 +243,7 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
         if (stays && here is null) return null;
 
         foreach (var candidate in group.SelectMany(kind => Candidates(slot, cold, kind)).OrderByDescending(c => c.Level).ThenBy(c => c.Sent).ThenBy(c => c.Able)
-            .ThenBy(c => c.DistanceSquared).ThenBy(c => c.Job.Site, StringComparer.Ordinal).ThenBy(c => (int)c.Job.Type))
+            .ThenBy(c => c.Way).ThenBy(c => c.Job.Site, StringComparer.Ordinal).ThenBy(c => (int)c.Job.Type))
         {
             if (here is { } post && !candidate.Beats(post)) continue;
 
@@ -333,7 +334,7 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
 
     IEnumerable<Candidate> Candidates(int slot, CharacterCold cold, WorkKind kind)
     {
-        foreach (var type in WorkKinds.Untargeted(kind)) yield return new(PermaJob.Untargeted(type), kind, 0, 0, 0, 0);
+        foreach (var type in WorkKinds.Untargeted(kind)) yield return new(PermaJob.Untargeted(type), kind, 0, 0, 0, 0, 0);
 
         var from = world.Characters.Next[slot].Position;
         foreach (var machine in world.Machines.All)
@@ -350,7 +351,15 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
             if (operated && (others >= machine.Data.MaxOperators || !wouldFit(machine, cold) || Trained(cold, machine.Site))) continue;
 
             var (level, able) = WorkKinds.Stations.Contains(kind) ? (LevelAt(cold, machine), ableAt(machine, kind)) : (0, 0);
-            foreach (var type in types) yield return new(new PermaJob(type, machine.Site), kind, level, others, able, distance);
+            float way = MathF.Sqrt(distance);
+            if (kind == WorkKind.Hauling)
+            {
+                // Haulers to one storage are told apart by their goods; one is enough to fill a machine.
+                if (!machine.Data.IsStorage && others > 0) continue;
+                if (machine.Data.IsStorage && claims.WayFor(cold.LastingId.Value, from, machine) is { } trip) (others, way) = (0, trip);
+            }
+
+            foreach (var type in types) yield return new(new PermaJob(type, machine.Site), kind, level, others, able, distance, way);
         }
     }
 
@@ -376,12 +385,18 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
     }
 
     /// <summary>
+    /// The job the game is asked about now, which stands in a list without being the player's.
+    /// </summary>
+    public static PermaJob? Asked { get; private set; }
+
+    /// <summary>
     /// Asks the game whether the character could start <paramref name="job"/> now and what keeps it from it, with the job, and the one that finishes it, on its
     /// list only for the question.
     /// </summary>
     DecisionCheck Ask(int slot, CharacterCold cold, PermaJob job)
     {
         int at = cold.Jobs.Count;
+        Asked = job;
         cold.Jobs.Add(job);
         if (WorkKinds.CompanionOf(job.Type) is { } companion) cold.Jobs.Add(PermaJob.Untargeted(companion));
         try
@@ -390,6 +405,7 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
         }
         finally
         {
+            Asked = null;
             cold.Jobs.RemoveRange(at, cold.Jobs.Count - at);
         }
     }

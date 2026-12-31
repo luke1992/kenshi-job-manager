@@ -167,7 +167,7 @@ sealed class PutAway(World world, LoadoutLink loadouts)
         foreach (var item in Spare(cold))
         {
             stores ??= [.. Stores(cold, from, reach).Where(m => !trip.Seen.Contains(m.Site))];
-            if (BestFor(cold, stores, item) is { } store && (next is null || Far(store, from) < Far(next, from))) next = store;
+            if (BestFor(world, cold, stores, item) is { } store && (next is null || Far(store, from) < Far(next, from))) next = store;
         }
 
         return next?.Site;
@@ -188,9 +188,9 @@ sealed class PutAway(World world, LoadoutLink loadouts)
     }
 
     /// <summary>
-    /// The storage with room for an item that the game's haulers would bring it to: of the highest priority, then the nearest.
+    /// The storage with room for an item that the game's haulers would bring it to: of the highest priority, then the first of <paramref name="stores"/>, which come nearest first.
     /// </summary>
-    Machine? BestFor(CharacterCold cold, Machine[] stores, ItemInstance item) =>
+    public static Machine? BestFor(World world, CharacterCold cold, Machine[] stores, ItemInstance item) =>
         stores.Where(m => m.Data.Accepts(item.Record, item.Type) && m.Storage!.HasRoomIn("main", item))
             .Select(m => (Store: m, Rank: world.StorageRank(cold, m.Site, StorageUse.Put, item.Record)))
             .Where(m => m.Rank != StoragePriority.Forbidden).OrderByDescending(m => m.Rank).Select(m => m.Store).FirstOrDefault();
@@ -204,7 +204,7 @@ sealed class PutAway(World world, LoadoutLink loadouts)
         bool moved = false;
         foreach (var item in Spare(cold).ToArray())
         {
-            if (BestFor(cold, [store], item) is null) continue;
+            if (BestFor(world, cold, [store], item) is null) continue;
 
             var grid = inventory.Items.Exists(i => ReferenceEquals(i, item)) ? inventory : inventory.Backpack!.Contents!;
             var (section, x, y, quantity) = (item.Section, item.X, item.Y, item.Quantity);

@@ -81,6 +81,12 @@ sealed class Worker
     public long SentAt { get; set; }
 
     /// <summary>
+    /// Where its haul went at the last look, null without one, and the machines it stopped at on the way since its first goods. Not saved.
+    /// </summary>
+    public string? Leg { get; set; }
+    public HashSet<string> Stops { get; } = [];
+
+    /// <summary>
     /// Until when it stays at the work it was given, so that it does not turn round for each thing that comes up. Not saved.
     /// </summary>
     public long SettledUntil { get; set; }

@@ -425,6 +425,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         if (_stock is null) return;
 
         Fallback? fallback = null;
+        if (everyone || world.Tick % LookEvery == 0) Claims.Plan.Look(world, Haulers(world), IsHeld);
         var lost = Claims.Look(world, _workers);
         foreach (var (character, worker) in _workers.OrderBy(w => w.Key))
         {
@@ -434,7 +435,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             if (id.IsNone || !world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { } cold) continue;
 
             // Counted again after each change, so two characters looking in the same tick do not take the same place.
-            fallback = new(world, _stock, Sent(world), WouldFit, (machine, kind) => AbleAt(world, machine, kind));
+            fallback = new(world, _stock, Sent(world), Claims, WouldFit, (machine, kind) => AbleAt(world, machine, kind));
             var before = worker.Doing;
             fallback.Look(slot, cold, worker, KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold)))));
             worker.Doing = ReservedJob.IndexIn(cold) is >= 0 and var at ? Saved(world, cold.Jobs[at]) : null;
@@ -450,6 +451,18 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             _look = true;
         }
     }
+
+    /// <summary>
+    /// Those who work by priority and are in the world.
+    /// </summary>
+    CharacterCold[] Haulers(World world) =>
+        [.. _workers.Where(w => w.Value.Prioritised).OrderBy(w => w.Key).Select(w => world.LastingIds.Find(new(w.Key)))
+            .Select(id => !id.IsNone && world.Characters.TryResolveNext(id, out int slot) ? world.Characters.Cold(slot) : null).OfType<CharacterCold>()];
+
+    /// <summary>
+    /// Whether the machine is to make no more of its item now.
+    /// </summary>
+    bool IsHeld(Machine machine) => machine.Output is { } output && _orders.Holds(machine.Site, output.Recipe.Item);
 
     /// <summary>
     /// Sends those who work by priority to put away what they carry and do not need, and goes on with the trips under way.
@@ -479,9 +492,9 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     {
         if (_stock is null || !_workers.TryGetValue(cold.LastingId.Value, out var worker) || !worker.Prioritised || DecisionSystem.Down(cold)) return [];
 
-        return new Fallback(world, _stock, Sent(world), WouldFit, (machine, kind) => AbleAt(world, machine, kind))
+        return new Fallback(world, _stock, Sent(world), Claims, WouldFit, (machine, kind) => AbleAt(world, machine, kind))
             .Explain(slot, cold, worker, KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold)))),
-                machine => machine.Output is { } output && _orders.Holds(machine.Site, output.Recipe.Item));
+                IsHeld);
     }
 
     /// <summary>
