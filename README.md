@@ -6,6 +6,8 @@ A code mod for [MeitouClient](https://github.com/VlcekM/MeitouClient) (not for t
 - **Limits per recipe**: lowest and highest skill, or a single worker.
 - **Job settings**: pause, groups, stock limit, farthest distance.
 - **Work priorities** per character, listed by squad with everyone's skill levels, used when its own jobs have nothing to do. One button sets everyone up by skill.
+- **Put away**: those who work by priority take gear and materials they do not need to your storages, before other work and now and then.
+  What they wear, food, water, medicine, bolts, the materials of their work and what their loadout still wants stay. Turn it off on the Priorities page.
 - **Crew page**: what every character does now, what comes next, and why the idle ones have nothing to do. Open it with **Ctrl+K**.
 - **Sets**: with [Loadout Manager](https://github.com/luke1992/kenshi-loadout-manager), make whole loadouts: a number, a stock to keep, or without end,
   at the top or the end of the benches' queues, and each piece by its best crafter.

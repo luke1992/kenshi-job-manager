@@ -59,6 +59,22 @@ sealed class Worker
     public bool Loaded { get; set; }
 
     /// <summary>
+    /// The way to the storages it is on with what it does not need; null for none. Not saved, as the times below: it sets out again.
+    /// </summary>
+    public Trip? Trip { get; set; }
+
+    /// <summary>
+    /// The work it did when its pack was last looked at.
+    /// </summary>
+    public SavedJob? TripFrom { get; set; }
+
+    /// <summary>
+    /// The first tick of its next trip, and of the next while it stays at the same work.
+    /// </summary>
+    public long NextTrip { get; set; }
+    public long NextRound { get; set; }
+
+    /// <summary>
     /// Whether any kind of work has a priority.
     /// </summary>
     public bool Prioritised => Priorities.AsSpan().ContainsAnyExcept((byte)0);

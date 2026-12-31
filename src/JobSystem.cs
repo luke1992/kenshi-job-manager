@@ -65,6 +65,11 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     StockCheck? _stock;
 
     /// <summary>
+    /// The loadouts of the Loadout Manager mod, for the gear that stays with its character.
+    /// </summary>
+    readonly LoadoutLink _loadouts = new();
+
+    /// <summary>
     /// Who could work at the benches, as the last look found it.
     /// </summary>
     Crew? _crew;
@@ -111,6 +116,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         bool now = commands.Count > 0;
         if (now || _look) Look(world);
         FindWork(world, everyone: now);
+        SeeOff(world);
     }
 
     /// <summary>
@@ -193,7 +199,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             return;
         }
 
-        if (command is SetKind of && Enum.IsDefined(of.Kind) && of.Setting is JobSetting.WhileRoom or JobSetting.Reach)
+        if (command is SetKind of && Enum.IsDefined(of.Kind) 
+            && (of.Setting is JobSetting.WhileRoom or JobSetting.Reach || of is { Kind: WorkKind.Hauling, Setting: JobSetting.Paused }))
         {
             if (RosterPlace(world, world.Players.SeatOf(of)?.Faction) is >= 0 and var place)
                 KindsOf(place)[(int)of.Kind] = KindsOf(place)[(int)of.Kind].With(of.Setting, of.Value);
@@ -425,6 +432,27 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             // Whom a bench can count on changed, and so may its line.
             _view = null;
             _look = true;
+        }
+    }
+
+    /// <summary>
+    /// Sends those who work by priority to put away what they carry and do not need, and goes on with the trips under way.
+    /// </summary>
+    void SeeOff(World world)
+    {
+        PutAway? putAway = null;
+        foreach (var (character, worker) in _workers.OrderBy(w => w.Key))
+        {
+            bool turn = worker.Prioritised && (world.Tick + (long)(character % LookEvery)) % LookEvery == 0;
+            if (worker.Trip is null && !turn) continue;
+
+            var id = world.LastingIds.Find(new(character));
+            if (id.IsNone || !world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { } cold) continue;
+
+            var hauling = KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold))))[(int)WorkKind.Hauling];
+            putAway ??= new(world, _loadouts);
+            if (worker.Trip is not null) putAway.Step(slot, cold, worker, hauling.Reach);
+            else if (!hauling.Paused) putAway.Start(slot, cold, worker, hauling.Reach);
         }
     }
 

@@ -1,4 +1,5 @@
 using Meitou.Simulation;
+using Meitou.Simulation.Items;
 
 namespace JobManager;
 
@@ -15,28 +16,51 @@ sealed class LoadoutLink
     const string SystemName = "LoadoutManager.LoadoutSystem", MethodName = "SetsOf";
 
     /// <summary>
+    /// Its method that tells whether a character is still to put on an item it carries.
+    /// </summary>
+    const string WantsName = "Wants";
+
+    /// <summary>
     /// The world last looked in, and the method found there; null for none.
     /// </summary>
     World? _world;
     Func<int, IReadOnlyList<(int, string, IReadOnlyList<(int, string, string, int, int)>)>>? _sets;
+    Func<World, CharacterCold, ItemInstance, bool>? _wants;
 
     /// <summary>
     /// The loadouts of the faction at <paramref name="place"/>; null without the other mod, or with a version of it that cannot tell.
     /// </summary>
     public IReadOnlyList<LoadoutSet>? Of(World world, int place)
     {
-        if (!ReferenceEquals(world, _world))
-        {
-            _world = world;
-            object? system = world._systems.Find(system => system.GetType().FullName == SystemName);
-            var method = system?.GetType().GetMethod(MethodName, [typeof(int)]);
-            _sets = method?.CreateDelegate(typeof(Func<int, IReadOnlyList<(int, string, IReadOnlyList<(int, string, string, int, int)>)>>), system)
-                as Func<int, IReadOnlyList<(int, string, IReadOnlyList<(int, string, string, int, int)>)>>;
-        }
+        Find(world);
 
         return _sets?.Invoke(place).Select(s => new LoadoutSet(s.Item1, s.Item2,
             [.. s.Item3.GroupBy(i => (Slot: i.Item1, Name: i.Item2)).OrderBy(g => g.Key.Slot)
                 .Select(g => new LoadoutSlot(g.Key.Slot, g.Key.Name, [.. g.Select(i => new LoadoutItem(i.Item3, i.Item4, i.Item5))]))])).ToList();
+    }
+
+    /// <summary>
+    /// Whether the character's loadout has a use for an item it carries; false without the other mod.
+    /// </summary>
+    public bool Wants(World world, CharacterCold cold, ItemInstance item)
+    {
+        Find(world);
+
+        return _wants?.Invoke(world, cold, item) == true;
+    }
+
+    void Find(World world)
+    {
+        if (ReferenceEquals(world, _world)) return;
+
+        _world = world;
+        object? system = world._systems.Find(system => system.GetType().FullName == SystemName);
+        var type = system?.GetType();
+        _sets = type?.GetMethod(MethodName, [typeof(int)])
+            ?.CreateDelegate(typeof(Func<int, IReadOnlyList<(int, string, IReadOnlyList<(int, string, string, int, int)>)>>), system)
+            as Func<int, IReadOnlyList<(int, string, IReadOnlyList<(int, string, string, int, int)>)>>;
+        _wants = type?.GetMethod(WantsName, [typeof(World), typeof(CharacterCold), typeof(ItemInstance)])
+            ?.CreateDelegate(typeof(Func<World, CharacterCold, ItemInstance, bool>), system) as Func<World, CharacterCold, ItemInstance, bool>;
     }
 }
 

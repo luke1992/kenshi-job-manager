@@ -41,6 +41,7 @@ sealed class PriorityWindow(ModContext context, ProductionTab production)
     /// </summary>
     WorkKind? _kind;
     JobRule _rule;
+    bool _putAway;
 
     /// <summary>
     /// Registers the window.
@@ -89,7 +90,8 @@ sealed class PriorityWindow(ModContext context, ProductionTab production)
         }
 
         const float panel = top + Rows * step + 0.01f;
-        layout.Label("Picked", 0.02f, panel, 0.96f, height);
+        layout.Label("Picked", 0.02f, panel, 0.56f, height);
+        layout.Button("PutAway", 0.6f, panel, 0.38f, height);
         layout.Setting("Room", panel + step, height);
         layout.Setting("Reach", panel + 2 * step, height);
 
@@ -195,6 +197,9 @@ sealed class PriorityWindow(ModContext context, ProductionTab production)
             : target ? Text.Of("{1}, for everyone:", Name(kind))
             : Text.Of("{1}: nothing to set", Name(kind)));
         bind.Limits(_rule, goods, target);
+
+        _putAway = PriorityScreen.PutsAway(_snapshot?.Extra<WorkersView>(), faction);
+        bind.Button("PutAway", "putaway", _putAway ? Text.Of("Put away what they do not need: on") : Text.Of("Put away what they do not need: off"));
     }
 
     int PriorityOf(CharacterId character, int kind) => _snapshot?.Extra<WorkersView>()?.Of(character)?.Priorities[kind] ?? 0;
@@ -224,6 +229,9 @@ sealed class PriorityWindow(ModContext context, ProductionTab production)
             case ["set", var name, var by] when _kind is { } of:
                 var setting = Enum.Parse<JobSetting>(name);
                 context.Enqueue(new SetKind(of, setting, WindowFill.Stepped(_rule, setting, WindowFill.Number(by))) { Tick = context.Tick });
+                break;
+            case ["putaway"]:
+                context.Enqueue(new SetKind(WorkKind.Hauling, JobSetting.Paused, _putAway ? 1 : 0) { Tick = context.Tick });
                 break;
             case ["page", var step]:
                 _page += WindowFill.Number(step);

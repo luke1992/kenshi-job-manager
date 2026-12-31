@@ -13,7 +13,7 @@ public readonly record struct JobRule
     public const int MaxGroup = 8, MaxReach = 6500, MaxStock = 1_000_000;
 
     /// <summary>
-    /// The job is passed over until resumed.
+    /// The job is passed over until resumed. On the whole of Hauling: nobody who works by priority puts away what it carries and does not need.
     /// </summary>
     public bool Paused { get; init; }
 

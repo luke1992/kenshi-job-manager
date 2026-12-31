@@ -236,6 +236,25 @@ sealed class PriorityScreen
     }
 
     /// <summary>
+    /// Whether those of the faction who work by priority put away what they do not need: yes until the player turns it off.
+    /// </summary>
+    public static bool PutsAway(WorkersView? view, int faction) =>
+        view?.Kinds.FirstOrDefault(k => k.Faction == faction)?.Rules[(int)WorkKind.Hauling].Paused != true;
+
+    /// <summary>
+    /// Draws the box that lets those who work by priority put away what they do not need.
+    /// </summary>
+    static void DrawPutAway(KitCanvas canvas, PlayerInterface player, WorkersView? view, UiRect r, float s)
+    {
+        bool on = PutsAway(view, player.Viewer.Faction);
+        var box = new UiRect(r.X, r.Y + 4f * s, 18f * s, 18f * s);
+        if (canvas.TickBox(KitMotion.Id(Scope + 8), box, on,
+            Text.Of("Gear and materials they carry and do not need go to a storage: before other work, and now and then. Food, water, medicine and what their loadout wants stay")))
+            player.Say(new SetKind(WorkKind.Hauling, JobSetting.Paused, on ? 1 : 0) { Tick = player.Session.CommandTick });
+        KitParts.DrawText(canvas, Text.Of("Put away what they do not need"), new(r.X + 25f * s, r.Y, r.Width - 25f * s, r.Height), 0, 12f * s, canvas.Tokens.Main);
+    }
+
+    /// <summary>
     /// Draws the limits of the kind picked, which hold for the whole faction, or how to use the table.
     /// </summary>
     void DrawLimits(KitCanvas canvas, PlayerInterface player, WorkersView? view, UiRect r, float line, float s)
@@ -246,6 +265,7 @@ sealed class PriorityScreen
         {
             KitParts.DrawText(canvas, Text.Of("With no jobs of their own to do, they work by priority: 1 first, 4 last, - never."), first, 0, 12f * s, canvas.Tokens.Main);
             KitParts.DrawText(canvas, Text.Of("The small number is their level. Click a kind of work to set its limits."), second, 0, 12f * s, canvas.Tokens.GreyedBright);
+            DrawPutAway(canvas, player, view, second with { X = r.X + r.Width - 300f * s, Width = 300f * s }, s);
             return;
         }
 
