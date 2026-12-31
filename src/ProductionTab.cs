@@ -314,9 +314,36 @@ sealed class ProductionTab
             if (canvas.Input.Hovers(row)) canvas.Input.SetTooltip(row, string.Join('\n', made));
             if (!clicked) return;
 
+            bool twice = _clicked.Site == machine.Site && Environment.TickCount64 - _clicked.At < TwiceWithin;
+            _clicked = (machine.Site, Environment.TickCount64);
             _site = machine.Site;
             canvas.Input.SetScroll(LineScrollId, 0);
+            if (twice) Show(player, machine.Site);
         });
+    }
+
+    /// <summary>
+    /// The machine of the list last clicked and when, and the milliseconds a second click counts with it.
+    /// </summary>
+    (string Site, long At) _clicked = ("", 0);
+    const int TwiceWithin = 450;
+
+    /// <summary>
+    /// Whether the camera may go to the machine: the game keeps it near the player's characters.
+    /// </summary>
+    static bool CanShow(PlayerInterface player, string site) =>
+        player.Session.CurrentSnapshot.Buildings.FirstOrDefault(b => b.Id == site) is { } building && player.Session.Camera.InRange(building.Position);
+
+    /// <summary>
+    /// Closes the screen, selects the machine and moves the camera there.
+    /// </summary>
+    static void Show(PlayerInterface player, string site)
+    {
+        if (!CanShow(player, site)) return;
+
+        var building = player.Session.CurrentSnapshot.Buildings.First(b => b.Id == site);
+        player.FaithfulScreens.Close("overview");
+        player.FocusPosition(player.BuildingSelection.SelectHouse(site, building.Position) ?? building.Position);
     }
 
     /// <summary>
@@ -484,7 +511,12 @@ sealed class ProductionTab
     {
         float head = 18f * s, buttons = machine.Craft is null ? 0 : 172f * s;
         MeitouPanelHelpers.DrawSectionHeader(canvas, Text.Of("Production: {1}", player.Production.StationName(machine)),
-            new(r.X, r.Y, r.Width - buttons, head), s);
+            new(r.X, r.Y, r.Width - buttons - 78f * s, head), s);
+        bool near = CanShow(player, machine.Site);
+        if (canvas.ForgedButton(KitMotion.Id(Scope + 27), new(r.X + r.Width - buttons - 70f * s, r.Y - 2f * s, 70f * s, 21f * s), Text.Of("Show"), disabled: !near,
+            fontSize: 11f, uppercase: false, tooltip: near ? Text.Of("Moves the camera to the machine. A double click in the list does too")
+                : Text.Of("Too far from your characters for the camera"))) Show(player, machine.Site);
+
         var well = new UiRect(r.X, r.Y + head + 5f * s, r.Width, r.Height - head - 5f * s);
         MeitouPanelHelpers.DrawWarmWell(canvas, well, 4f);
 
