@@ -17,7 +17,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// <summary>
     /// The version of the save data's layout.
     /// </summary>
-    const int SaveVersion = 8;
+    const int SaveVersion = 9;
 
     /// <summary>
     /// The layout before it, which held one job by priority without its role: still read.
@@ -28,6 +28,11 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// The layout before the orders of sets: still read.
     /// </summary>
     const int NoSetsVersion = 7;
+
+    /// <summary>
+    /// The layout before it told who was on the way to put things away: still read.
+    /// </summary>
+    const int NoTripsVersion = 8;
 
     /// <summary>
     /// Ticks between two looks at stocks, distances and new buildings: one second of game time.
@@ -473,10 +478,16 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         foreach (var (character, worker) in _workers.OrderBy(w => w.Key))
         {
             bool turn = worker.Prioritised && (world.Tick + (long)(character % LookEvery)) % LookEvery == 0;
-            if (worker.Trip is null && !turn) continue;
+            if (worker.Trip is null && !worker.TripLoaded && !turn) continue;
 
             var id = world.LastingIds.Find(new(character));
             if (id.IsNone || !world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { } cold) continue;
+
+            if (worker.TripLoaded)
+            {
+                worker.TripLoaded = false;
+                if (worker.Prioritised) Treatment.StopWalk(world, slot, cold, order: null);
+            }
 
             var hauling = KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold))))[(int)WorkKind.Hauling];
             putAway ??= new(world, _loadouts);
@@ -759,6 +770,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
                 writer.Write(held.Site);
                 writer.Write((byte)held.Role);
             }
+
+            writer.Write(worker.Trip is not null);
         }
 
         writer.Write(_kinds.Count);
@@ -779,7 +792,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     {
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         int version = reader.ReadInt32();
-        if (version is not (SaveVersion or NoSetsVersion or OneJobVersion)) throw new InvalidDataException($"Job Manager save data of version {version}; this mod reads up to {SaveVersion}");
+        if (version is not (SaveVersion or NoTripsVersion or NoSetsVersion or OneJobVersion)) throw new InvalidDataException($"Job Manager save data of version {version}; this mod reads up to {SaveVersion}");
 
         _workers.Clear();
         _kinds.Clear();
@@ -801,6 +814,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             for (int h = 0; h < held.Length; h++)
                 held[h] = new(reader.ReadInt32(), reader.ReadString(), version == OneJobVersion ? HeldRole.Work : (HeldRole)reader.ReadByte());
 
+            // Older layouts do not tell: a walk under way counts as one to a storage, which the next trip replaced anyway.
+            worker.TripLoaded = version < SaveVersion || reader.ReadBoolean();
             worker.Held = held;
             worker.Loaded = held.Length > 0;
             if (held.Any(h => h.Role == HeldRole.Work && WorkKinds.MovesBodies((Meitou.Data.Gameplay.Ai.TaskType)h.Type))) worker.ResumesUntil = long.MaxValue;
@@ -820,7 +835,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         _orders.Read(reader);
         _benches.Read(reader);
-        if (version == SaveVersion) _sets.Read(reader);
+        if (version >= NoTripsVersion) _sets.Read(reader);
         else _sets.Clear();
     }
 

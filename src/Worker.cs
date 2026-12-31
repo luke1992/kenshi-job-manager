@@ -64,6 +64,11 @@ sealed class Worker
     public Trip? Trip { get; set; }
 
     /// <summary>
+    /// Whether it was on such a way when the game was saved: the load brings back the walk alone, which is ended.
+    /// </summary>
+    public bool TripLoaded { get; set; }
+
+    /// <summary>
     /// The work it did when its pack was last looked at.
     /// </summary>
     public SavedJob? TripFrom { get; set; }

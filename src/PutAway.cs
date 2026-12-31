@@ -62,7 +62,7 @@ sealed class PutAway(World world, LoadoutLink loadouts)
     public void Start(int slot, CharacterCold cold, Worker worker, int reach)
     {
         if (worker.Trip is not null || world.Tick < worker.NextTrip || worker.TripFrom == worker.Doing && world.Tick < worker.NextRound) return;
-        if (!Free(cold, worker)) return;
+        if (!Free(cold, worker) || Treatment.Awaited(world, slot)) return;
 
         var trip = new Trip();
         if (Next(slot, cold, trip, reach) is { } site)
@@ -87,6 +87,15 @@ sealed class PutAway(World world, LoadoutLink loadouts)
         if (!Able(cold) || !walks && cold.OrderQueue.Count > 0)
         {
             End(worker);
+            return;
+        }
+
+        if (Treatment.Awaited(world, slot))
+        {
+            Treatment.StopWalk(world, slot, cold, trip.Order);
+            worker.Trip = null;
+            worker.TripFrom = worker.Doing;
+            worker.NextRound = world.Tick + LookEvery;
             return;
         }
 
