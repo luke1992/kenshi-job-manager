@@ -215,7 +215,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         }
 
         if (command is SetKind of && Enum.IsDefined(of.Kind) 
-            && (of.Setting is JobSetting.WhileRoom or JobSetting.Reach || of is { Kind: WorkKind.Hauling, Setting: JobSetting.Paused }))
+            && (of.Setting is JobSetting.WhileRoom or JobSetting.Reach || of is { Kind: WorkKind.Hauling or WorkKind.Medic, Setting: JobSetting.Paused }))
         {
             if (RosterPlace(world, world.Players.SeatOf(of)?.Faction) is >= 0 and var place)
                 KindsOf(place)[(int)of.Kind] = KindsOf(place)[(int)of.Kind].With(of.Setting, of.Value);
@@ -365,7 +365,9 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         var role = ReservedJob.RoleOf(cold.Jobs[ask.Job]);
         if (role == HeldRole.Watch || role is null && Fallback.BringsBody(cold, ReservedJob.IndexIn(cold))) return 0;
         if (cold.Jobs[ask.Job] is { Type: Meitou.Data.Gameplay.Ai.TaskType.OperateMachinery, Site: { } site } && !Fits(world, site, cold)) return 0;
-        if (!_workers.TryGetValue(cold.LastingId.Value, out var worker) || worker.Blocked.Count == 0) return ask.Desire;
+        if (!_workers.TryGetValue(cold.LastingId.Value, out var worker)) return ask.Desire;
+        if (worker.Resting && !BedRest.Allows(WorkKinds.Of(world, cold.Jobs[ask.Job]))) return 0;
+        if (worker.Blocked.Count == 0) return ask.Desire;
 
         return worker.Blocked.ContainsKey(Saved(world, cold.Jobs[ask.Job])) ? 0 : ask.Desire;
     }
@@ -442,7 +444,10 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             // Counted again after each change, so two characters looking in the same tick do not take the same place.
             fallback = new(world, _stock, Sent(world), Claims, WouldFit, (machine, kind) => AbleAt(world, machine, kind));
             var before = worker.Doing;
-            fallback.Look(slot, cold, worker, KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold)))));
+            var kinds = KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold))));
+            worker.Resting = worker.Prioritised && !kinds[(int)WorkKind.Medic].Paused && BedRest.Wanted(world, slot, cold, worker);
+            fallback.Look(slot, cold, worker, kinds);
+            if (worker.Resting) BedRest.Send(world, slot, cold);
             worker.Doing = ReservedJob.IndexIn(cold) is >= 0 and var at ? Saved(world, cold.Jobs[at]) : null;
             worker.Held = [.. cold.Jobs.Select(j => (Job: j, Role: ReservedJob.RoleOf(j))).Where(h => h.Role is not null)
                 .Select(h => new HeldJob((int)h.Job.Type, h.Job.Site ?? "", h.Role!.Value))];
@@ -461,7 +466,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// Those who work by priority and are in the world.
     /// </summary>
     CharacterCold[] Haulers(World world) =>
-        [.. _workers.Where(w => w.Value.Prioritised).OrderBy(w => w.Key).Select(w => world.LastingIds.Find(new(w.Key)))
+        [.. _workers.Where(w => w.Value is { Prioritised: true, Resting: false }).OrderBy(w => w.Key).Select(w => world.LastingIds.Find(new(w.Key)))
             .Select(id => !id.IsNone && world.Characters.TryResolveNext(id, out int slot) ? world.Characters.Cold(slot) : null).OfType<CharacterCold>()];
 
     /// <summary>

@@ -239,19 +239,42 @@ sealed class PriorityScreen
     /// Whether those of the faction who work by priority put away what they do not need: yes until the player turns it off.
     /// </summary>
     public static bool PutsAway(WorkersView? view, int faction) =>
-        view?.Kinds.FirstOrDefault(k => k.Faction == faction)?.Rules[(int)WorkKind.Hauling].Paused != true;
+        IsOn(view, faction, WorkKind.Hauling);
+
+    /// <summary>
+    /// Whether those of the faction who work by priority leave it for a bed when badly hurt: yes until the player turns it off.
+    /// </summary>
+    public static bool Rests(WorkersView? view, int faction) => IsOn(view, faction, WorkKind.Medic);
+
+    /// <summary>
+    /// Whether what goes with a kind of work is left on: its pause turns that off, not the work.
+    /// </summary>
+    static bool IsOn(WorkersView? view, int faction, WorkKind kind) =>
+        view?.Kinds.FirstOrDefault(k => k.Faction == faction)?.Rules[(int)kind].Paused != true;
 
     /// <summary>
     /// Draws the box that lets those who work by priority put away what they do not need.
     /// </summary>
-    static void DrawPutAway(KitCanvas canvas, PlayerInterface player, WorkersView? view, UiRect r, float s)
+    static void DrawPutAway(KitCanvas canvas, PlayerInterface player, WorkersView? view, UiRect r, float s) =>
+        DrawSwitch(canvas, player, r, s, 8, WorkKind.Hauling, PutsAway(view, player.Viewer.Faction), Text.Of("Put away what they do not need"),
+            Text.Of("Gear and materials they carry and do not need go to a storage: before other work, and now and then. Food, water, medicine and what their loadout wants stay"));
+
+    /// <summary>
+    /// Draws the box that lets those who work by priority rest when badly hurt.
+    /// </summary>
+    static void DrawRest(KitCanvas canvas, PlayerInterface player, WorkersView? view, UiRect r, float s) =>
+        DrawSwitch(canvas, player, r, s, 9, WorkKind.Medic, Rests(view, player.Viewer.Faction), Text.Of("Go to bed when badly hurt"),
+            Text.Of("Bandaged and below half health in some part, they leave their work for a free bed until healed. Needs the game's Sleep when injured. Medic and rescue work, and enemies, come first"));
+
+    /// <summary>
+    /// Draws a box that turns what goes with a kind of work on or off.
+    /// </summary>
+    static void DrawSwitch(KitCanvas canvas, PlayerInterface player, UiRect r, float s, uint id, WorkKind kind, bool on, string caption, string tooltip)
     {
-        bool on = PutsAway(view, player.Viewer.Faction);
         var box = new UiRect(r.X, r.Y + 4f * s, 18f * s, 18f * s);
-        if (canvas.TickBox(KitMotion.Id(Scope + 8), box, on,
-            Text.Of("Gear and materials they carry and do not need go to a storage: before other work, and now and then. Food, water, medicine and what their loadout wants stay")))
-            player.Say(new SetKind(WorkKind.Hauling, JobSetting.Paused, on ? 1 : 0) { Tick = player.Session.CommandTick });
-        KitParts.DrawText(canvas, Text.Of("Put away what they do not need"), new(r.X + 25f * s, r.Y, r.Width - 25f * s, r.Height), 0, 12f * s, canvas.Tokens.Main);
+        if (canvas.TickBox(KitMotion.Id(Scope + id), box, on, tooltip))
+            player.Say(new SetKind(kind, JobSetting.Paused, on ? 1 : 0) { Tick = player.Session.CommandTick });
+        KitParts.DrawText(canvas, caption, new(r.X + 25f * s, r.Y, r.Width - 25f * s, r.Height), 0, 12f * s, canvas.Tokens.Main);
     }
 
     /// <summary>
@@ -265,6 +288,7 @@ sealed class PriorityScreen
         {
             KitParts.DrawText(canvas, Text.Of("With no jobs of their own to do, they work by priority: 1 first, 4 last, - never."), first, 0, 12f * s, canvas.Tokens.Main);
             KitParts.DrawText(canvas, Text.Of("The small number is their level. Click a kind of work to set its limits."), second, 0, 12f * s, canvas.Tokens.GreyedBright);
+            DrawRest(canvas, player, view, first with { X = r.X + r.Width - 300f * s, Width = 300f * s }, s);
             DrawPutAway(canvas, player, view, second with { X = r.X + r.Width - 300f * s, Width = 300f * s }, s);
             return;
         }

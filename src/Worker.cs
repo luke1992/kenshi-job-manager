@@ -97,6 +97,16 @@ sealed class Worker
     public long SettledUntil { get; set; }
 
     /// <summary>
+    /// Whether it was badly hurt and is not well yet; null when not looked at since the load, after which one in a bed goes on resting.
+    /// </summary>
+    public bool? Unwell { get; set; }
+
+    /// <summary>
+    /// Whether it is left without work now so that it rests in a bed (<see cref="BedRest"/>). Not saved: worked out again.
+    /// </summary>
+    public bool Resting { get; set; }
+
+    /// <summary>
     /// Whether any kind of work has a priority.
     /// </summary>
     public bool Prioritised => Priorities.AsSpan().ContainsAnyExcept((byte)0);

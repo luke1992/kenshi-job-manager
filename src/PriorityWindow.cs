@@ -44,6 +44,11 @@ sealed class PriorityWindow(ModContext context, ProductionTab production)
     bool _putAway;
 
     /// <summary>
+    /// Whether the badly hurt go to bed, as last shown.
+    /// </summary>
+    bool _rests;
+
+    /// <summary>
     /// Registers the window.
     /// </summary>
     public void Register()
@@ -90,7 +95,8 @@ sealed class PriorityWindow(ModContext context, ProductionTab production)
         }
 
         const float panel = top + Rows * step + 0.01f;
-        layout.Label("Picked", 0.02f, panel, 0.56f, height);
+        layout.Label("Picked", 0.02f, panel, 0.3f, height);
+        layout.Button("Rests", 0.33f, panel, 0.26f, height);
         layout.Button("PutAway", 0.6f, panel, 0.38f, height);
         layout.Setting("Room", panel + step, height);
         layout.Setting("Reach", panel + 2 * step, height);
@@ -200,6 +206,8 @@ sealed class PriorityWindow(ModContext context, ProductionTab production)
 
         _putAway = PriorityScreen.PutsAway(_snapshot?.Extra<WorkersView>(), faction);
         bind.Button("PutAway", "putaway", _putAway ? Text.Of("Put away what they do not need: on") : Text.Of("Put away what they do not need: off"));
+        _rests = PriorityScreen.Rests(_snapshot?.Extra<WorkersView>(), faction);
+        bind.Button("Rests", "rests", _rests ? Text.Of("Go to bed when badly hurt: on") : Text.Of("Go to bed when badly hurt: off"));
     }
 
     int PriorityOf(CharacterId character, int kind) => _snapshot?.Extra<WorkersView>()?.Of(character)?.Priorities[kind] ?? 0;
@@ -232,6 +240,9 @@ sealed class PriorityWindow(ModContext context, ProductionTab production)
                 break;
             case ["putaway"]:
                 context.Enqueue(new SetKind(WorkKind.Hauling, JobSetting.Paused, _putAway ? 1 : 0) { Tick = context.Tick });
+                break;
+            case ["rests"]:
+                context.Enqueue(new SetKind(WorkKind.Medic, JobSetting.Paused, _rests ? 1 : 0) { Tick = context.Tick });
                 break;
             case ["page", var step]:
                 _page += WindowFill.Number(step);

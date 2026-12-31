@@ -86,7 +86,7 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
         if (at >= 0 && Carries(world, slot, cold, at)) return;
 
         var now = at >= 0 ? WorkKinds.Of(world, cold.Jobs[at]) : null;
-        bool runs = now is { } kind && worker.Priorities[(int)kind] > 0 && Allowed(cold.Jobs[at], kinds[(int)kind]) && !Trained(cold, cold.Jobs[at].Site) && HeldRuns(slot, cold, at);
+        bool runs = now is { } kind && Open(worker, kind) && worker.Priorities[(int)kind] > 0 && Allowed(cold.Jobs[at], kinds[(int)kind]) && !Trained(cold, cold.Jobs[at].Site) && HeldRuns(slot, cold, at);
         bool settled = runs && !Urgent(now!.Value) && (world.Tick < worker.SettledUntil || Fetches(slot, cold, at));
         foreach (var group in Ranked(worker))
         {
@@ -190,10 +190,15 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
     }
 
     /// <summary>
+    /// Whether the character may be given work of the kind now: one that is to rest only helps those worse off.
+    /// </summary>
+    static bool Open(Worker worker, WorkKind kind) => !worker.Resting || BedRest.Allows(kind);
+
+    /// <summary>
     /// The kinds with a priority, first to last; the stations of the same priority together.
     /// </summary>
     static IEnumerable<WorkKind[]> Ranked(Worker worker) =>
-        WorkKinds.Order.Where(k => worker.Priorities[(int)k] > 0)
+        WorkKinds.Order.Where(k => worker.Priorities[(int)k] > 0 && Open(worker, k))
             .GroupBy(k => (Priority: worker.Priorities[(int)k], First: WorkKinds.Stations.Contains(k) ? WorkKinds.Stations[0] : k))
             .OrderBy(g => g.Key.Priority).Select(g => g.ToArray());
 
