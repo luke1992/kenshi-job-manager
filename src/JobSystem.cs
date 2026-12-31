@@ -35,6 +35,11 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     const int NoTripsVersion = 8;
 
     /// <summary>
+    /// The bit that tells, beside the trip under way, that a character's work led it away from home.
+    /// </summary>
+    const int StrayedBit = 2;
+
+    /// <summary>
     /// Ticks between two looks at stocks, distances and new buildings: one second of game time.
     /// </summary>
     const int LookEvery = 30;
@@ -323,6 +328,12 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     JobRule[] KindsOf(int place) => _kinds.TryGetValue(place, out var kinds) ? kinds : _kinds[place] = new JobRule[WorkKinds.Count];
 
     /// <summary>
+    /// The settings of a kind of work for the character's faction. A pure read, any thread.
+    /// </summary>
+    public JobRule RuleOf(World world, CharacterCold cold, WorkKind kind) =>
+        _kinds.TryGetValue(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold))), out var kinds) ? kinds[(int)kind] : default;
+
+    /// <summary>
     /// A player faction's place in the roster; -1 for none.
     /// </summary>
     static int RosterPlace(World world, Meitou.Simulation.Player.PlayerFaction? faction)
@@ -491,7 +502,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         machine.Output is { Recipe.Item: var item } && (_orders.Holds(machine.Site, item) || Stockpiles.Stops(world, machine.Site, item));
 
     /// <summary>
-    /// Sends those who work by priority to put away what they carry and do not need, and goes on with the trips under way.
+    /// Sends those who work by priority home when their work led them away, or to put away what they carry and do not need, and goes on with the trips
+    /// under way.
     /// </summary>
     void SeeOff(World world)
     {
@@ -511,6 +523,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             }
 
             var hauling = KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold))))[(int)WorkKind.Hauling];
+            if (turn) new WayHome(world).Look(slot, cold, worker);
             putAway ??= new(world, _loadouts);
             if (worker.Trip is not null) putAway.Step(slot, cold, worker, hauling.Reach);
             else if (!hauling.Paused) putAway.Start(slot, cold, worker, hauling.Reach);
@@ -802,7 +815,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
                 writer.Write((byte)held.Role);
             }
 
-            writer.Write(worker.Trip is not null);
+            // One byte that was a yes or no: the walk home counts as a trip, for both are begun again after a load.
+            writer.Write((byte)((worker.Trip is not null || worker.HomeWalk is not null ? 1 : 0) | (worker.Strayed ? StrayedBit : 0)));
         }
 
         writer.Write(_kinds.Count);
@@ -846,7 +860,9 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
                 held[h] = new(reader.ReadInt32(), reader.ReadString(), version == OneJobVersion ? HeldRole.Work : (HeldRole)reader.ReadByte());
 
             // Older layouts do not tell: a walk under way counts as one to a storage, which the next trip replaced anyway.
-            worker.TripLoaded = version < SaveVersion || reader.ReadBoolean();
+            int ways = version < SaveVersion ? 1 : reader.ReadByte();
+            worker.TripLoaded = (ways & 1) != 0;
+            worker.Strayed = (ways & StrayedBit) != 0;
             worker.Held = held;
             worker.Loaded = held.Length > 0;
             if (held.Any(h => h.Role == HeldRole.Work && WorkKinds.MovesBodies((Meitou.Data.Gameplay.Ai.TaskType)h.Type))) worker.ResumesUntil = long.MaxValue;

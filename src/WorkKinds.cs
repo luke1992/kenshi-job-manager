@@ -64,11 +64,12 @@ static class WorkKinds
     ];
 
     /// <summary>
-    /// The limits a kind of work can have: whether it brings goods, which need room, and whether it has a place, which can be too far.
+    /// The limits a kind of work can have: whether it brings goods, which need room, and whether it has a place, which can be too far: for
+    /// <see cref="WorkKind.Loot"/> that is the animal, from the storages.
     /// </summary>
     public static (bool Goods, bool Target) LimitsOf(WorkKind kind) =>
         (kind is WorkKind.Farming or WorkKind.Mining or WorkKind.Production or WorkKind.Crafting or WorkKind.Hauling,
-            kind is not (WorkKind.Medic or WorkKind.Engineer or WorkKind.Rescue or WorkKind.Loot or WorkKind.Guard));
+            kind is not (WorkKind.Medic or WorkKind.Engineer or WorkKind.Rescue or WorkKind.Guard));
 
     /// <summary>
     /// Whether the machine is worked with a trade, or with no skill at all. Some mods have stations that use a skill of the body, as the patrols

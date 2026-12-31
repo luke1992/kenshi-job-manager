@@ -95,11 +95,12 @@ static class WindowFill
     /// <summary>
     /// Shows the room and distance settings of <paramref name="rule"/>.
     /// </summary>
-    public static void Limits(this UiWindowBind bind, JobRule rule, bool goods, bool target)
+    public static void Limits(this UiWindowBind bind, JobRule rule, bool goods, bool target, bool loot = false)
     {
         bind.Setting("Room", !goods ? null : rule.WhileRoom ? Text.Of("Only while storage has room: yes") : Text.Of("Only while storage has room: no"),
             ("set:WhileRoom:1", Text.Of("Change")));
         bind.Setting("Reach", !target ? null
+            : loot ? Text.Of("Farthest from your storages: {1} m", rule.Reach / Metre)
             : rule.Reach == 0 ? Text.Of("Farthest from the worker: no limit") : Text.Of("Farthest from the worker: {1} m", rule.Reach / Metre),
             ("set:Reach:-100", "-100"), ("set:Reach:-10", "-10"), ("set:Reach:10", "+10"), ("set:Reach:100", "+100"));
     }

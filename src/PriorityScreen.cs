@@ -297,6 +297,8 @@ sealed class PriorityScreen
         KitParts.DrawText(canvas, target ? Text.Of("{1}, for everyone:", PriorityWindow.Name(kind)) : Text.Of("{1}: nothing to set", PriorityWindow.Name(kind)), first, 0,
             13f * s, canvas.Tokens.BrassLight);
         var rule = view?.Kinds.FirstOrDefault(k => k.Faction == player.Viewer.Faction)?.Rules[(int)kind] ?? default;
+        rule = LootRange.Shown(kind, rule);
+        bool loot = kind == WorkKind.Loot;
 
         void Set(JobSetting setting, int by) =>
             player.Say(new SetKind(kind, setting, WindowFill.Stepped(rule, setting, by)) { Tick = player.Session.CommandTick });
@@ -306,7 +308,7 @@ sealed class PriorityScreen
         {
             int by = canvas.StepperPill(KitMotion.Id(Scope + 6), new(x, second.Y, 210f * s, line),
                 rule.Reach == 0 ? Text.Of("Any distance") : Text.Of("Up to {1} m away", WindowFill.Metres(rule.Reach)), rule.Reach > 0, true,
-                Text.Of("Farthest from the worker. Shift: 100 m at a time"), false);
+                loot ? Text.Of("How far from your nearest storage the animals may lie. Shift: 100 m at a time") : Text.Of("Farthest from the worker. Shift: 100 m at a time"), false);
             if (by != 0) Set(JobSetting.Reach, by * (canvas.Input.ShiftHeld ? 100 : 10));
             x += 222f * s;
         }

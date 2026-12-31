@@ -197,12 +197,13 @@ sealed class PriorityWindow(ModContext context, ProductionTab production)
         _rule = _kind is { } picked && _snapshot?.Extra<WorkersView>()?.Kinds.FirstOrDefault(k => k.Faction == faction) is { } kinds
             ? kinds.Rules[(int)picked]
             : default;
+        if (_kind is { } shown) _rule = LootRange.Shown(shown, _rule);
         var (goods, target) = _kind is { } limited ? WorkKinds.LimitsOf(limited) : default;
 
         bind.Label("Picked", _kind is not { } kind ? Text.Of("Click a kind of work to set its limits")
             : target ? Text.Of("{1}, for everyone:", Name(kind))
             : Text.Of("{1}: nothing to set", Name(kind)));
-        bind.Limits(_rule, goods, target);
+        bind.Limits(_rule, goods, target, _kind == WorkKind.Loot);
 
         _putAway = PriorityScreen.PutsAway(_snapshot?.Extra<WorkersView>(), faction);
         bind.Button("PutAway", "putaway", _putAway ? Text.Of("Put away what they do not need: on") : Text.Of("Put away what they do not need: off"));

@@ -6,6 +6,8 @@ A code mod for [MeitouClient](https://github.com/VlcekM/MeitouClient) (not for t
 - **Limits per recipe**: lowest and highest skill, or a single worker.
 - **Job settings**: pause, groups, stock limit, farthest distance.
 - **Work priorities** per character, listed by squad with everyone's skill levels, used when its own jobs have nothing to do. One button sets everyone up by skill.
+- **Close to home**: those who loot by priority leave alone animals farther than 300 m from your storages; click **Loot** on the Priorities page to change it.
+  Whoever its own work led far away walks back when idle. Characters you sent away stay where they are.
 - **Put away**: those who work by priority take gear and materials they do not need to your storages, before other work and now and then.
   What they wear, food, water, medicine, bolts, the materials of their work and what their loadout still wants stay. Turn it off on the Priorities page.
 - **Rest when badly hurt**: those who work by priority leave their work for a free bed once bandaged and below half health in some part, and go back to

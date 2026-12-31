@@ -92,6 +92,16 @@ sealed class Worker
     public HashSet<string> Stops { get; } = [];
 
     /// <summary>
+    /// The move order it walks home by, null for none; whether it was last seen near home and had work
+    /// there; and whether its own work led it away since
+    /// (<see cref="WayHome"/>). Only the last is saved.
+    /// </summary>
+    public Meitou.Simulation.Player.OrderEntry? HomeWalk { get; set; }
+    public bool Near { get; set; }
+    public bool NearWork { get; set; }
+    public bool Strayed { get; set; }
+
+    /// <summary>
     /// Until when it stays at the work it was given, so that it does not turn round for each thing that comes up. Not saved.
     /// </summary>
     public long SettledUntil { get; set; }

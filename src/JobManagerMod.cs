@@ -24,6 +24,7 @@ public sealed class JobManagerMod : IMod
         ProductionCount.Watch(context.Harmony);
         HaulClaims.Watch(context.Harmony);
         StockpileGuard.Watch(context.Harmony);
+        LootRange.Watch(context.Harmony);
         context.RegisterSnapshotExtra("workers", new WorkersViewCodec());
         context.RegisterSnapshotExtra("crew", new CrewViewCodec());
 
