@@ -293,7 +293,7 @@ sealed class ProductionTab
         }
 
         if (rows.Count == 0) canvas.DrawCenteredText(Text.Of("No matches"), well, 12f * s, canvas.Tokens.GreyedBright);
-        KitParts.DrawList(canvas, MachineScrollId, well, rows.Count, 30f * s, 4f * s, s, (i, row) =>
+        KitParts.DrawList(canvas, MachineScrollId, well, rows.Count, 42f * s, 4f * s, s, (i, row) =>
         {
             if (rows[i].Machine is not { } machine)
             {
@@ -304,8 +304,14 @@ sealed class ProductionTab
             var (clicked, _, _, face, ink) = canvas.ForgedButtonFrame(KitMotion.Id(Scope + 6, machine.Site), row, selected: machine.Site == _site);
             var (mark, stand) = marks[machine.Site];
             float width = canvas.Renderer.MeasureText(mark, 10.5f * s);
-            canvas.DrawRightText(mark, new(face.X, face.Y, face.Width - 7f * s, face.Height), 10.5f * s, ColourOf(canvas, stand));
-            KitParts.DrawText(canvas, RowName(player, machine), new(face.X, face.Y, face.Width - width - 12f * s, face.Height), 8f * s, 12f * s, ink);
+            float upper = face.Y + 3f * s, half = face.Height / 2 - 3f * s;
+            canvas.DrawRightText(mark, new(face.X, upper, face.Width - 7f * s, half), 10.5f * s, ColourOf(canvas, stand));
+            KitParts.DrawText(canvas, RowName(player, machine), new(face.X, upper, face.Width - width - 12f * s, half), 8f * s, 12f * s, ink);
+
+            string[] made = MadeAt(player.Session.CurrentSnapshot, machine, view);
+            string first = made.Length < 2 ? made.FirstOrDefault() ?? "" : Text.Of("{1} (+{2})", made[0], made.Length - 1);
+            KitParts.DrawText(canvas, first, new(face.X, upper + half, face.Width - 7f * s, half), 8f * s, 10.5f * s, canvas.Tokens.Main);
+            if (canvas.Input.Hovers(row)) canvas.Input.SetTooltip(row, string.Join('\n', made));
             if (!clicked) return;
 
             _site = machine.Site;
@@ -411,6 +417,46 @@ sealed class ProductionTab
 
         return !name.Contains(_machineSearch.Trim(), StringComparison.CurrentCultureIgnoreCase) && FoundProduct(player.Session.CurrentSnapshot, machine) is { } product
             ? Text.Of("{1}: {2}", name, product) : name;
+    }
+
+    /// <summary>
+    /// Which of a bench's lines tells most about it: the one worked, then what <see cref="MarkOf"/> says it waits for.
+    /// </summary>
+    static readonly LineState[] Shown =
+        [LineState.Next, LineState.NoWorker, LineState.Missing, LineState.Waiting, LineState.Paused, LineState.Enough];
+
+    /// <summary>
+    /// How much a machine makes and who may work it, for the list: a bench's lines each with what they make, the one that tells most first.
+    /// </summary>
+    static string[] MadeAt(WorldSnapshot snapshot, MachineSnapshot machine, WorkersView? view)
+    {
+        if (machine.Craft is not { } craft)
+        {
+            return view?.OrderOf(machine.Site, machine.Output!.Value.Item) is { } order
+                ? [Rule(snapshot, order.Mode, order.Have, order.Amount, order.Limits)] : [Text.Of(Modes[0])];
+        }
+
+        var names = Enumerable.Range(0, craft.Queue.Count).Where(i => craft.BillAt(i) is not null)
+            .ToDictionary(i => craft.BillAt(i)!.Id, i => craft.Queue[i].Name);
+
+        return [.. (view?.BenchOf(machine.Site) ?? []).OrderBy(l => Array.IndexOf(Shown, l.State))
+            .Select(l => Text.Of("{1}: {2}", names.GetValueOrDefault(l.Id, l.Recipe), Rule(snapshot, l.Mode, l.Have, l.Amount, l.Limits)))];
+    }
+
+    /// <summary>
+    /// A line's mode, its number and its limits, in words.
+    /// </summary>
+    static string Rule(WorldSnapshot snapshot, MakeMode mode, int have, int amount, LimitsView limits)
+    {
+        var parts = new List<string> { mode == MakeMode.Unlimited ? Text.Of(Modes[0]) : Text.Of("{1} {2}/{3}", Text.Of(Modes[(int)mode]), have, amount) };
+        if (limits is { Min: > 0, Max: > 0 }) parts.Add(Text.Of("Skill {1}-{2}", limits.Min, limits.Max));
+        else if (limits.Min > 0) parts.Add(Text.Of("Skill min {1}", limits.Min));
+        else if (limits.Max > 0) parts.Add(Text.Of("Skill max {1}", limits.Max));
+
+        if (limits.Gone || !limits.Worker.IsNone)
+            parts.Add(snapshot.Characters.FirstOrDefault(c => c.Id == limits.Worker)?.Name is { } name && !limits.Gone ? name : Text.Of("Someone gone"));
+
+        return string.Join(", ", parts);
     }
 
     /// <summary>
