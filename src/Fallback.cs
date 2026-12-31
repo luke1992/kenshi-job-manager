@@ -39,6 +39,11 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
     const int ResumeTicks = 90;
 
     /// <summary>
+    /// How long, in ticks, a character stays at work it was given before other work that can wait takes it away (half an hour of game time).
+    /// </summary>
+    const int SettleTicks = 900;
+
+    /// <summary>
     /// Looks again at what the character does by priority: keeps it, changes it or takes it away.
     /// </summary>
     public void Look(int slot, CharacterCold cold, Worker worker, JobRule[] kinds)
@@ -80,10 +85,17 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
         if (at >= 0 && Carries(world, slot, cold, at)) return;
 
         var now = at >= 0 ? WorkKinds.Of(world, cold.Jobs[at]) : null;
+        bool runs = now is { } kind && worker.Priorities[(int)kind] > 0 && Allowed(cold.Jobs[at], kinds[(int)kind]) && !Trained(cold, cold.Jobs[at].Site) && HeldRuns(slot, cold, at);
+        bool settled = runs && !Urgent(now!.Value) && (world.Tick < worker.SettledUntil || Fetches(slot, cold, at));
         foreach (var group in Ranked(worker))
         {
-            bool stays = now is { } kind && group.Contains(kind) && Allowed(cold.Jobs[at], kinds[(int)kind]) && !Trained(cold, cold.Jobs[at].Site)
-                && HeldRuns(slot, cold, at);
+            bool stays = runs && group.Contains(now!.Value);
+            if (settled && !Urgent(group[0]))
+            {
+                if (stays) return;
+                continue;
+            }
+
             if (Pick(slot, cold, worker, group, kinds, stays, stays ? PostOf(cold, cold.Jobs[at], now!.Value) : null) is not { } job)
             {
                 if (stays) return;
@@ -92,12 +104,18 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
 
             Drop(world, slot, cold);
             Hold(cold, job);
+            worker.SettledUntil = world.Tick + SettleTicks;
             DecisionSystem.Request(cold);
             return;
         }
 
         Drop(world, slot, cold);
     }
+
+    /// <summary>
+    /// Whether a kind of work is done at once, whatever the character is at.
+    /// </summary>
+    static bool Urgent(WorkKind kind) => kind is WorkKind.Guard or WorkKind.Medic or WorkKind.Rescue or WorkKind.Engineer or WorkKind.Turrets;
 
     /// <summary>
     /// The work by priority that takes the body on the shoulder where it belongs; null for none now.
@@ -207,6 +225,13 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
     static bool Carries(World world, int slot, CharacterCold cold, int at) =>
         cold.Running is { Source: TaskSource.Job, Implicit: false } run && run.Job == at
         && (CharacterTask)world.Characters.Next[slot].Task == CharacterTask.Haul && cold.HaulItem is null && cold.HaulFetch is null;
+
+    /// <summary>
+    /// Whether the character is on the way to the goods that job <paramref name="at"/> hauls.
+    /// </summary>
+    bool Fetches(int slot, CharacterCold cold, int at) =>
+        cold.Running is { Source: TaskSource.Job, Implicit: false } run && run.Job == at
+        && (CharacterTask)world.Characters.Next[slot].Task == CharacterTask.Haul && (cold.HaulItem is not null || cold.HaulSite is not null && cold.HaulSite != cold.HaulTo);
 
     /// <summary>
     /// The best job of <paramref name="group"/> that can start now; null for none. A character that <paramref name="stays"/>, having work of

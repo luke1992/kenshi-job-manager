@@ -70,6 +70,16 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     readonly LoadoutLink _loadouts = new();
 
     /// <summary>
+    /// Who fetches which goods.
+    /// </summary>
+    public HaulClaims Claims { get; } = new();
+
+    /// <summary>
+    /// Whether the character has work by priority. A pure read.
+    /// </summary>
+    public bool WorksByPriority(CharacterCold cold) => _workers.TryGetValue(cold.LastingId.Value, out var worker) && worker.Prioritised;
+
+    /// <summary>
     /// Who could work at the benches, as the last look found it.
     /// </summary>
     Crew? _crew;
@@ -269,6 +279,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
             if (!_workers.TryGetValue(crew[i].LastingId.Value, out var worker)) _workers[crew[i].LastingId.Value] = worker = new();
             worker.Rules.Clear();
+            worker.SettledUntil = 0;
             priorities[i].CopyTo(worker.Priorities, 0);
             Meitou.Simulation.Player.Orders.SetJobs(crew[i], true);
         }
@@ -285,6 +296,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     static void Change(CharacterCold cold, Worker worker, SetPriority command)
     {
         worker.Priorities[(int)command.Kind] = (byte)Math.Clamp(command.Priority, 0, SetPriority.Last);
+        worker.SettledUntil = 0;
 
         // As giving a job does: with the jobs switch off nothing would be worked.
         if (command.Priority > 0) Meitou.Simulation.Player.Orders.SetJobs(cold, true);
@@ -413,9 +425,10 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         if (_stock is null) return;
 
         Fallback? fallback = null;
+        var lost = Claims.Look(world, _workers);
         foreach (var (character, worker) in _workers.OrderBy(w => w.Key))
         {
-            if (!everyone && (world.Tick + (long)(character % LookEvery)) % LookEvery != 0) continue;
+            if (!everyone && !lost.Contains(character) && (world.Tick + (long)(character % LookEvery)) % LookEvery != 0) continue;
 
             var id = world.LastingIds.Find(new(character));
             if (id.IsNone || !world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { } cold) continue;
@@ -428,6 +441,9 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             worker.Held = [.. cold.Jobs.Select(j => (Job: j, Role: ReservedJob.RoleOf(j))).Where(h => h.Role is not null)
                 .Select(h => new HeldJob((int)h.Job.Type, h.Job.Site ?? "", h.Role!.Value))];
             if (worker.Doing == before) continue;
+
+            if (worker.Doing is { } doing && (Meitou.Data.Gameplay.Ai.TaskType)doing.Type == Meitou.Data.Gameplay.Ai.TaskType.OperateStorage)
+                Claims.Send(world, character, cold, worker, doing.Site);
 
             // Whom a bench can count on changed, and so may its line.
             _view = null;

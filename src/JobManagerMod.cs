@@ -22,6 +22,7 @@ public sealed class JobManagerMod : IMod
         context.RegisterCommand("edit-set", new EditSetCodec(), (world, command) => world.Players.SeatOf(command) is not null);
         ReservedJob.Hide(context.Harmony);
         ProductionCount.Watch(context.Harmony);
+        HaulClaims.Watch(context.Harmony);
         context.RegisterSnapshotExtra("workers", new WorkersViewCodec());
         context.RegisterSnapshotExtra("crew", new CrewViewCodec());
 

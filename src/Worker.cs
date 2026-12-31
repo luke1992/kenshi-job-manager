@@ -75,6 +75,17 @@ sealed class Worker
     public long NextRound { get; set; }
 
     /// <summary>
+    /// The machine whose goods it was just sent for and when; null once it is on its way. Not saved.
+    /// </summary>
+    public string? SentFor { get; set; }
+    public long SentAt { get; set; }
+
+    /// <summary>
+    /// Until when it stays at the work it was given, so that it does not turn round for each thing that comes up. Not saved.
+    /// </summary>
+    public long SettledUntil { get; set; }
+
+    /// <summary>
     /// Whether any kind of work has a priority.
     /// </summary>
     public bool Prioritised => Priorities.AsSpan().ContainsAnyExcept((byte)0);
