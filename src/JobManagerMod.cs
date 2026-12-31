@@ -23,6 +23,7 @@ public sealed class JobManagerMod : IMod
         ReservedJob.Hide(context.Harmony);
         ProductionCount.Watch(context.Harmony);
         HaulClaims.Watch(context.Harmony);
+        StockpileGuard.Watch(context.Harmony);
         context.RegisterSnapshotExtra("workers", new WorkersViewCodec());
         context.RegisterSnapshotExtra("crew", new CrewViewCodec());
 

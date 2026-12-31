@@ -320,7 +320,8 @@ sealed class HaulClaims
         var id = world.LastingIds.Find(new(character));
         if (id.IsNone || !world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { } cold || !ReferenceEquals(cold.Inventory, inv)) return;
 
-        var goods = Carried(world, cold, store).Where(i => RoomFor(there, i.Record) > 0).ToList();
+        var marked = jobs.Stockpiles.Of(world, cold);
+        var goods = Carried(world, cold, store).Where(i => marked?.Contains(i.Record) != true && RoomFor(there, i.Record) > 0).ToList();
         if (goods.Count == 0) return;
 
         ProductionSystem.DepositInputs(inv, there, goods);

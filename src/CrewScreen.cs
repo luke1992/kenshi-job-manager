@@ -174,7 +174,7 @@ sealed class CrewScreen
         WorkState.Limits => Text.Of("shut out by the skill or worker limits"),
         WorkState.Staffed => Text.Of("all places are taken"),
         WorkState.Trained => Text.Of("no more to learn there"),
-        WorkState.Held => Text.Of("paused, or enough is made"),
+        WorkState.Held => Text.Of("paused, enough is made, or its materials are stockpiled"),
         WorkState.TooFar => Text.Of("too far away"),
         WorkState.NoRoom => Text.Of("no room in storage"),
         WorkState.Stuck => work.Stuck.Text.TrimEnd('.'),

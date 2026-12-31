@@ -250,16 +250,26 @@ public sealed record BenchView(string Site, IReadOnlyList<LineView> Lines);
 public sealed record MaterialsView(string Site, IReadOnlyDictionary<string, float> Has);
 
 /// <summary>
+/// The materials the machine at <paramref name="Site"/> would use that are a stockpile, not to be spent.
+/// </summary>
+public sealed record KeptView(string Site, IReadOnlyList<string> Items);
+
+/// <summary>
 /// Everything set in the world, published for the windows.
 /// </summary>
 public sealed record WorkersView(IReadOnlyList<WorkerView> Workers, IReadOnlyList<KindsView> Kinds, IReadOnlyList<OrderView> Orders,
     IReadOnlyList<BenchView> Benches, IReadOnlyList<StationView> Stations, IReadOnlyList<LevelsView> Levels,
-    IReadOnlyList<MaterialsView> Materials, IReadOnlyList<SetView>? Sets)
+    IReadOnlyList<MaterialsView> Materials, IReadOnlyList<SetView>? Sets, IReadOnlyList<KeptView> Kept)
 {
     /// <summary>
     /// What is set on <paramref name="character"/>; null for nothing.
     /// </summary>
     public WorkerView? Of(CharacterId character) => Workers.FirstOrDefault(w => w.Character == character);
+
+    /// <summary>
+    /// Whether the machine at <paramref name="site"/> goes without <paramref name="item"/> because it is a stockpile.
+    /// </summary>
+    public bool Keeps(string site, string item) => Kept.Any(k => k.Site == site && k.Items.Contains(item));
 
     /// <summary>
     /// The order of the machine at <paramref name="site"/> for <paramref name="item"/>; null for none.
@@ -551,6 +561,14 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
             }
         }
 
+        writer.Write(view.Kept.Count);
+        foreach (var kept in view.Kept)
+        {
+            writer.Write(kept.Site);
+            writer.Write(kept.Items.Count);
+            foreach (string item in kept.Items) writer.Write(item);
+        }
+
         writer.Write(view.Sets is not null);
         if (view.Sets is null) return;
 
@@ -589,14 +607,18 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
                 r.ReadString(), Wire.ReadGuid(r))));
 
     /// <inheritdoc/>
-    public WorkersView Read(BinaryReader reader) =>
-        new(Wire.ReadList(reader, ReadWorker), Wire.ReadList(reader, r => new KindsView(r.ReadInt32(), Wire.ReadList(r, JobRule.Read))),
+    public WorkersView Read(BinaryReader reader)
+    {
+        var view = new WorkersView(Wire.ReadList(reader, ReadWorker), Wire.ReadList(reader, r => new KindsView(r.ReadInt32(), Wire.ReadList(r, JobRule.Read))),
             Wire.ReadList(reader, r => new OrderView(r.ReadString(), r.ReadString(), (MakeMode)r.ReadByte(), r.ReadInt32(), r.ReadInt32(), r.ReadBoolean(),
                 r.ReadBoolean(), ReadLimits(r))),
             Wire.ReadList(reader, r => new BenchView(r.ReadString(), Wire.ReadList(r, ReadLine))),
             Wire.ReadList(reader, r => new StationView(r.ReadString(), r.ReadInt32(), (WorkKind)r.ReadByte())),
-            Wire.ReadList(reader, ReadLevels), Wire.ReadList(reader, ReadMaterials),
-            reader.ReadBoolean() ? Wire.ReadList(reader, ReadSet) : null);
+            Wire.ReadList(reader, ReadLevels), Wire.ReadList(reader, ReadMaterials), null,
+            Wire.ReadList(reader, r => new KeptView(r.ReadString(), Wire.ReadList(r, i => i.ReadString()))));
+
+        return reader.ReadBoolean() ? view with { Sets = Wire.ReadList(reader, ReadSet) } : view;
+    }
 
     static MaterialsView ReadMaterials(BinaryReader reader)
     {

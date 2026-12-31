@@ -149,7 +149,7 @@ sealed class SetScreen(ModContext context, Action<string> showMachine)
         canvas.Dropdown(KitMotion.Id(Scope + 4, key), new(r.X + 4f * s, r.Y + 48f * s, r.Width - 8f * s, 22f * s), names, at,
             pick => choose(pick < piece.Allowed.Count ? piece.Allowed[pick] : ""), tooltip: Text.Of("Which of the allowed items is made"));
 
-        var (says, colour) = StateOf(canvas, piece, machine, line, option);
+        var (says, colour) = StateOf(canvas, piece, machine, line, option, snapshot.Extra<WorkersView>());
         var foot = new UiRect(r.X, r.Y + 73f * s, r.Width, 17f * s);
         if (machine is not null)
         {
@@ -169,7 +169,7 @@ sealed class SetScreen(ModContext context, Action<string> showMachine)
         KitParts.DrawText(canvas, says, foot with { Width = r.Width - 4f * s }, 6f * s, 10.5f * s, colour);
     }
 
-    static (string Text, Vector4 Colour) StateOf(KitCanvas canvas, PieceView piece, MachineSnapshot? machine, LineView line, CraftOptionView? option)
+    static (string Text, Vector4 Colour) StateOf(KitCanvas canvas, PieceView piece, MachineSnapshot? machine, LineView line, CraftOptionView? option, WorkersView? view)
     {
         switch (piece.State)
         {
@@ -181,7 +181,7 @@ sealed class SetScreen(ModContext context, Action<string> showMachine)
 
         if (machine is null || line.Recipe is null) return ("", canvas.Tokens.GreyedBright);
 
-        var (text, stand) = ProductionTab.StateOf(machine, line, option);
+        var (text, stand) = ProductionTab.StateOf(machine, line, option, view);
 
         // Sets without end stop each piece while the others catch up.
         if (line.State == LineState.Enough && piece.Want == 0) text = Text.Of("Waiting for the others");

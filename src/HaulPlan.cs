@@ -57,9 +57,10 @@ sealed class HaulPlan
     public IReadOnlyList<Need> Needs { get; private set; } = [];
 
     /// <summary>
-    /// Looks again. <paramref name="crew"/> are those who haul by priority; <paramref name="held"/> tells a machine that is to make no more.
+    /// Looks again. <paramref name="crew"/> are those who haul by priority; <paramref name="held"/> tells a machine that is to make no more; no
+    /// machine needs what is in <paramref name="stockpiles"/>.
     /// </summary>
-    public void Look(World world, IReadOnlyList<CharacterCold> crew, Func<Machine, bool> held)
+    public void Look(World world, IReadOnlyList<CharacterCold> crew, Func<Machine, bool> held, Stockpiles stockpiles)
     {
         var loads = new Dictionary<string, Load>();
         var needs = new List<Need>();
@@ -69,7 +70,8 @@ sealed class HaulPlan
         {
             Machine[] own = [.. world.Machines.All.Where(m => world.Buildings.Find(m.Site) is { Complete: true } site && Fallback.Owns(world, hauler, site.Owner))];
             Machine[] stores = [.. own.Where(m => m is { Storage: not null, Closed: false } && m.Data.IsStorageBuilding)];
-            var wanted = own.Where(m => !m.Data.IsStorage && !held(m)).SelectMany(NeedsOf).ToArray();
+            var marked = stockpiles.Of(world, hauler);
+            var wanted = own.Where(m => !m.Data.IsStorage && !held(m)).SelectMany(NeedsOf).Where(n => marked?.Contains(n.Item) != true).ToArray();
             needs.AddRange(wanted);
             foreach (var machine in own)
             {

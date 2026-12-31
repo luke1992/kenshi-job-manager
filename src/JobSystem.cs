@@ -11,8 +11,8 @@ namespace JobManager;
 /// Keeps what is set on the characters' jobs, makes the AI pass over those that are to wait, and finds work by priority for those whose own jobs leave them free. A job
 /// passed over stays in its place in the list; the character takes the next one that can run. Changed in the serial phases only.
 /// </summary>
-sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter, IProductionHold, ISnapshotSource, IModSaveData,
-    IStateHashed
+sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter, IProductionHold, Meitou.Simulation.Items.IStorageFilter,
+    ISnapshotSource, IModSaveData, IStateHashed
 {
     /// <summary>
     /// The version of the save data's layout.
@@ -73,6 +73,16 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// The loadouts of the Loadout Manager mod, for the gear that stays with its character.
     /// </summary>
     readonly LoadoutLink _loadouts = new();
+
+    /// <summary>
+    /// The resources that are not to be spent. The Stock Overview mod offers to mark them when it finds this property.
+    /// </summary>
+    public Stockpiles Stockpiles { get; } = new();
+
+    /// <summary>
+    /// The marks the last view was made with.
+    /// </summary>
+    IReadOnlySet<string>?[] _marks = [];
 
     /// <summary>
     /// Who fetches which goods.
@@ -373,7 +383,11 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     }
 
     /// <inheritdoc/>
-    public bool Holds(World world, in ProductionHoldAsk ask) => _orders.Holds(ask.Site, ask.Item);
+    public bool Holds(World world, in ProductionHoldAsk ask) => _orders.Holds(ask.Site, ask.Item) || Stockpiles.Stops(world, ask.Site, ask.Item);
+
+    /// <inheritdoc/>
+    public bool Allows(World world, CharacterId who, string storage, Meitou.Simulation.Items.StorageUse use, string? record) =>
+        Stockpiles.Allows(world, who, storage, use, record);
 
     /// <summary>
     /// Whether the character may work what the machine at <paramref name="site"/> makes now. Any thread.
@@ -404,7 +418,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         _view = null;
         _stock = null;
         _able.Clear();
-        var stock = new StockCheck(world);
+        StockpileGuard.Know(world);
+        var stock = new StockCheck(world, Stockpiles);
         _orders.Look(world, stock);
         _crew = new(world, (cold, k) => _workers.TryGetValue(cold.LastingId.Value, out var w) && w.Blocked.ContainsKey(Saved(world, cold.Jobs[k])));
         _sets.Look(world, _benches, (faction, machine, now) => BestAt(world, faction, machine, now));
@@ -432,7 +447,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         if (_stock is null) return;
 
         Fallback? fallback = null;
-        if (everyone || world.Tick % LookEvery == 0) Claims.Plan.Look(world, Haulers(world), IsHeld);
+        if (everyone || world.Tick % LookEvery == 0) Claims.Plan.Look(world, Haulers(world), machine => IsHeld(world, machine), Stockpiles);
         var lost = Claims.Look(world, _workers);
         foreach (var (character, worker) in _workers.OrderBy(w => w.Key))
         {
@@ -472,7 +487,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// <summary>
     /// Whether the machine is to make no more of its item now.
     /// </summary>
-    bool IsHeld(Machine machine) => machine.Output is { } output && _orders.Holds(machine.Site, output.Recipe.Item);
+    bool IsHeld(World world, Machine machine) =>
+        machine.Output is { Recipe.Item: var item } && (_orders.Holds(machine.Site, item) || Stockpiles.Stops(world, machine.Site, item));
 
     /// <summary>
     /// Sends those who work by priority to put away what they carry and do not need, and goes on with the trips under way.
@@ -510,7 +526,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         return new Fallback(world, _stock, Sent(world), Claims, WouldFit, (machine, kind) => AbleAt(world, machine, kind))
             .Explain(slot, cold, worker, KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold)))),
-                IsHeld);
+                machine => IsHeld(world, machine));
     }
 
     /// <summary>
@@ -668,8 +684,18 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     #region View
 
     /// <inheritdoc/>
-    public object? Publish(World world) => _workers.Count == 0 && _kinds.Count == 0 && _orders.Empty && _benches.Empty && _sets.View is null && !Stations(world).Any()
-        ? null : _view ??= View(world);
+    public object? Publish(World world)
+    {
+        var marks = Stockpiles.All(world);
+        if (!marks.SequenceEqual(_marks)) (_marks, _view) = (marks, null);
+
+        return Nothing(world) ? null : _view ??= View(world);
+    }
+
+    /// <summary>
+    /// Whether there is nothing for the windows to show.
+    /// </summary>
+    bool Nothing(World world) => _workers.Count == 0 && _kinds.Count == 0 && _orders.Empty && _benches.Empty && _sets.View is null && !Stations(world).Any();
 
     /// <summary>
     /// The players' machines that make something.
@@ -682,11 +708,11 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// <summary>
     /// What the players' benches can use of the materials of their recipes, counted as for a line that misses some.
     /// </summary>
-    static MaterialsView[] Materials(World world)
+    MaterialsView[] Materials(World world)
     {
         if (world.SystemOf<ProductionSystem>() is not { } production) return [];
 
-        var stock = new StockCheck(world);
+        var stock = new StockCheck(world, Stockpiles);
         var benches = new List<MaterialsView>();
         foreach (var machine in world.Machines.All)
         {
@@ -741,7 +767,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         StationView[] stations = [.. Stations(world)];
 
-        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations), Materials(world), _sets.View);
+        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations), Materials(world), _sets.View, Stockpiles.View(world));
     }
 
     #endregion

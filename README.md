@@ -14,6 +14,8 @@ A code mod for [MeitouClient](https://github.com/VlcekM/MeitouClient) (not for t
 - **Crew page**: what every character does now, what comes next, and why the idle ones have nothing to do. Open it with **Ctrl+K**.
 - **Sets**: with [Loadout Manager](https://github.com/luke1992/kenshi-loadout-manager), make whole loadouts: a number, a stock to keep, or without end,
   at the top or the end of the benches' queues, and each piece by its best crafter.
+- **Stockpiles**: with [Stock Overview](https://github.com/luke1992/kenshi-stock-overview), the resources you mark there are kept: the work that would
+  spend them waits, and says so.
 
 Open it with the **PRIO** and **MACH** buttons at the bottom right, from the overview's Crafting tab, the **Job manager** button by the job list, or **Ctrl+J**.
 

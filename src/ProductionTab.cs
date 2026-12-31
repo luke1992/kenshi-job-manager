@@ -491,15 +491,15 @@ sealed class ProductionTab
     /// </summary>
     static (string Text, Stand Stand) MarkOf(MachineSnapshot machine, WorkersView? view)
     {
-        if (machine.Craft is null) return StateOf(machine, view?.OrderOf(machine.Site, machine.Output!.Value.Item));
+        if (machine.Craft is null) return StateOf(machine, view?.OrderOf(machine.Site, machine.Output!.Value.Item), view);
 
         var lines = view?.BenchOf(machine.Site) ?? [];
         foreach (var line in lines)
-            if (line.State == LineState.Next) return StateOf(machine, line, null);
+            if (line.State == LineState.Next) return StateOf(machine, line, null, view);
 
         return lines.Count == 0 ? (Text.Of("Nothing to make"), Stand.Idle)
             : lines.Any(l => l.State == LineState.NoWorker) ? (Text.Of("No suitable worker"), Stand.Problem)
-            : lines.Any(l => l.State == LineState.Missing) ? (Text.Of("No materials"), Stand.Problem)
+            : lines.Any(l => l.State == LineState.Missing) ? (view!.Kept.Any(k => k.Site == machine.Site) ? Text.Of("No materials to spend") : Text.Of("No materials"), Stand.Problem)
             : (Text.Of("Done"), Stand.Idle);
     }
 
@@ -528,7 +528,7 @@ sealed class ProductionTab
             var only = new LineView(Guid.Empty, made.Item, order?.Mode ?? MakeMode.Unlimited, order?.Amount ?? 0, order?.Have ?? 0,
                 order?.Paused == true ? LineState.Paused : LineState.Next, -1, order?.Limits ?? new(0, 0, CharacterId.None, false));
             KitParts.DrawList(canvas, LineScrollId, well, 1, LineHeight * s, 6f * s, s,
-                (_, row) => DrawLine(canvas, player, machine, only, made.Name, 0, StateOf(machine, order), null, 0, 1, row, s));
+                (_, row) => DrawLine(canvas, player, machine, only, made.Name, 0, StateOf(machine, order, view), null, 0, 1, row, s));
             return;
         }
 
@@ -563,7 +563,7 @@ sealed class ProductionTab
             var option = options.FirstOrDefault(o => o.Key == line.Recipe);
             int at = Enumerable.Range(0, craft.Queue.Count).FirstOrDefault(k => craft.BillAt(k)?.Id == line.Id, -1);
             string name = at >= 0 ? craft.Queue[at].Name : option?.Name ?? line.Recipe;
-            DrawLine(canvas, player, machine, line, name, at >= 0 ? craft.Queue[at].Progress : 0, StateOf(machine, line, option),
+            DrawLine(canvas, player, machine, line, name, at >= 0 ? craft.Queue[at].Progress : 0, StateOf(machine, line, option, player.Session.CurrentSnapshot.Extra<WorkersView>()),
                 option?.Product, i, lines.Count, row, s);
         }
 
@@ -792,13 +792,16 @@ sealed class ProductionTab
     /// <summary>
     /// How a bench's line stands, in words.
     /// </summary>
-    internal static (string Text, Stand Stand) StateOf(MachineSnapshot machine, LineView line, CraftOptionView? option)
+    internal static (string Text, Stand Stand) StateOf(MachineSnapshot machine, LineView line, CraftOptionView? option, WorkersView? view)
     {
         switch (line.State)
         {
             case LineState.Paused: return (Text.Of("Paused"), Stand.Idle);
             case LineState.Enough: return (line.Mode == MakeMode.Stock ? Text.Of("Enough in stock") : Text.Of("Done"), Stand.Idle);
             case LineState.Waiting: return (Text.Of("Waiting its turn"), Stand.Waiting);
+            case LineState.Missing when option is not null && (uint)line.Missing < (uint)option.IngredientRecords.Count
+                && view?.Keeps(machine.Site, option.IngredientRecords[line.Missing]) == true:
+                return (Text.Of("Stockpiled: {1}", option.Inputs[line.Missing].Name), Stand.Problem);
             case LineState.Missing:
                 return ((uint)line.Missing < (uint)(option?.Inputs.Count ?? 0) ? Text.Of("Missing: {1}", option!.Inputs[line.Missing].Name)
                     : Text.Of("No materials"), Stand.Problem);
@@ -810,9 +813,10 @@ sealed class ProductionTab
     /// <summary>
     /// How a machine that makes one thing stands, in words.
     /// </summary>
-    static (string Text, Stand Stand) StateOf(MachineSnapshot machine, OrderView? order) =>
+    static (string Text, Stand Stand) StateOf(MachineSnapshot machine, OrderView? order, WorkersView? view) =>
         order is { Paused: true } ? (Text.Of("Paused"), Stand.Idle)
             : order is { Held: true } held ? (held.Mode == MakeMode.Stock ? Text.Of("Enough in stock") : Text.Of("Done"), Stand.Idle)
+            : machine.Inputs.FirstOrDefault(i => view?.Keeps(machine.Site, i.Item) == true).Name is { } kept ? (Text.Of("Stockpiled: {1}", kept), Stand.Problem)
             : Working(machine);
 
     static (string Text, Stand Stand) Working(MachineSnapshot machine) => machine.Status switch

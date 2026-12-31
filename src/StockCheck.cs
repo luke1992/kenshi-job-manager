@@ -9,7 +9,7 @@ namespace JobManager;
 /// <summary>
 /// What there is of a job's goods and whether the storages have room for more, worked out once per job and pass. Serial phases only.
 /// </summary>
-sealed class StockCheck(World world)
+sealed class StockCheck(World world, Stockpiles stockpiles)
 {
     /// <summary>
     /// A storage with its building's owner and place.
@@ -62,7 +62,7 @@ sealed class StockCheck(World world)
 
     /// <summary>
     /// How much of each material the bench can still use: what is in it, what those who work there carry for it, and, with the game's automatic
-    /// hauling, what the owner's storages and other machines within the game's supply range hold.
+    /// hauling, what the owner's storages and other machines within the game's supply range hold. Nothing of a stockpile.
     /// </summary>
     public Func<string, float> Materials(Machine bench)
     {
@@ -70,9 +70,11 @@ sealed class StockCheck(World world)
         Inventory[]? bags = null;
         Store[]? stores = null;
         Machine[]? makers = null;
+        var marked = stockpiles.Of(world, world.Buildings.Find(bench.Site)?.Owner ?? -1);
 
         return item =>
         {
+            if (marked?.Contains(item) == true) return 0;
             if (known.TryGetValue(item, out float has)) return has;
 
             bags ??= BagsFor(bench.Site);
