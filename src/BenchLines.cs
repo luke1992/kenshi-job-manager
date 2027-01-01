@@ -214,6 +214,32 @@ sealed class BenchLines
         world.Machines.Find(site)?.Craft?.Queue.Find(j => j.Bill?.Id == id)?.Option;
 
     /// <summary>
+    /// A line that still makes something: its bench, and how many are left, <see cref="int.MaxValue"/> without a limit.
+    /// </summary>
+    public readonly record struct Want(string Site, Guid Line, CraftJob Job, int Left);
+
+    /// <summary>
+    /// The lines of all benches that are not paused and not done, first to last.
+    /// </summary>
+    public IEnumerable<Want> Wanted(World world)
+    {
+        foreach (var (site, lines) in _benches)
+            foreach (var line in lines)
+            {
+                if (line.Paused is not null || world.Machines.Find(site)?.Craft?.Queue.Find(j => j.Bill?.Id == line.Id) is not { Runnable: true } job) continue;
+
+                var settings = job.Bill!.Settings;
+                int left = ModeOf(settings) switch
+                {
+                    MakeMode.Unlimited => int.MaxValue,
+                    MakeMode.Stock => settings.StockTarget!.Value - Stock(world, site, line.Id),
+                    _ => settings.Remaining,
+                };
+                if (left > 0) yield return new(site, line.Id, job, left);
+            }
+    }
+
+    /// <summary>
     /// How many of what a line makes there are in its settlement, in the qualities it counts.
     /// </summary>
     public int Stock(World world, string site, Guid id) => Find(world, site, id) is var (state, line, job)

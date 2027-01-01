@@ -13,13 +13,17 @@ A code mod for [MeitouClient](https://github.com/VlcekM/MeitouClient) (not for t
 - **Rest when badly hurt**: those who work by priority leave their work for a free bed once bandaged and below half health in some part, and go back to
   it healed. Medic and rescue work come first, and nobody lies down with an enemy in sight. It needs the game's *Sleep when injured*. Turn it off on the
   Priorities page.
-- **Crew page**: what every character does now, what comes next, and why the idle ones have nothing to do. Open it with **Ctrl+K**.
+- **Missing materials**: tick *Make missing materials too* on the Machines page, and what a recipe lacks is made as well, at the benches and machines
+  that can, only as long as it is needed.
+- **Crew page**: what every character does now, what comes next, and why the idle ones have nothing to do. Open it with **Ctrl+K**. A character that
+  is stuck is reported with the reason, and **Free** gets it going again.
 - **Sets**: with [Loadout Manager](https://github.com/luke1992/kenshi-loadout-manager), make whole loadouts: a number, a stock to keep, or without end,
   at the top or the end of the benches' queues, and each piece by its best crafter.
 - **Stockpiles**: with [Stock Overview](https://github.com/luke1992/kenshi-stock-overview), the resources you mark there are kept: the work that would
   spend them waits, and says so.
 
-Open it with the **PRIO** and **MACH** buttons at the bottom right, from the overview's Crafting tab, the **Job manager** button by the job list, or **Ctrl+J**.
+All my mods for the base share one window with a tab for each: open it with the **BASE** button at the bottom right, from the overview's Crafting
+tab, the **Job manager** button by the job list, or with **Ctrl+J**.
 
 ## Install
 

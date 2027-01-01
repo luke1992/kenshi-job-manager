@@ -19,7 +19,8 @@ sealed class WayHome(World world)
     /// How far from its nearest storage a character counts as away, and as back again, in world units: 500 m, which leaves the rest of the base some room
     /// within the game's reach, and 300 m.
     /// </summary>
-    const float Away = 5000, Back = 3000;
+    public const float Away = 5000;
+    const float Back = 3000;
 
     /// <summary>
     /// Looks at where the character is, and starts or ends its way home.

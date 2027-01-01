@@ -54,7 +54,7 @@ sealed class SetScreen(ModContext context, Action<string> showMachine)
             canvas.Tokens.GreyedBright);
         var well = r with { Y = r.Y + head + 4f * s, Height = MathF.Max(0, r.Height - head - 4f * s) };
         MeitouPanelHelpers.DrawWarmWell(canvas, well, 4f);
-        if (sets.Length == 0) canvas.DrawCenteredText(Text.Of("No loadouts yet. Make them in the Loadout Manager window (GEAR)"), well, 13f * s, canvas.Tokens.GreyedBright);
+        if (sets.Length == 0) canvas.DrawCenteredText(Text.Of("No loadouts yet. Make them in the Loadouts tab"), well, 13f * s, canvas.Tokens.GreyedBright);
         KitParts.DrawList(canvas, ScrollId, well, sets.Length, CardHeight * s, 6f * s, s, (i, row) => DrawSet(canvas, player, sets[i], row, s));
     }
 

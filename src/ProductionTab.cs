@@ -1,4 +1,5 @@
 using System.Numerics;
+using ColonyWindow;
 using HarmonyLib;
 using Meitou.Data.Gameplay.Bodies;
 using Meitou.Data.Ui;
@@ -111,7 +112,11 @@ sealed class ProductionTab
     /// </summary>
     string? _gameChoice;
 
-    public ProductionTab(ModContext context) => _sets = new(context, Choose);
+    public ProductionTab(ModContext context)
+    {
+        _colony = new(context);
+        _sets = new(context, Choose);
+    }
 
     #region In the game's place
 
@@ -133,7 +138,7 @@ sealed class ProductionTab
 
     static bool DrawInstead(KitCanvas canvas, PlayerInterface player, UiRect r, float s)
     {
-        s_shown!.Draw(canvas, player, r, s);
+        s_shown!.Draw(canvas, player, r, s, true);
 
         return false;
     }
@@ -155,55 +160,59 @@ sealed class ProductionTab
     }
 
     /// <summary>
-    /// Shows the work priorities the next time the screen is drawn.
+    /// The panel of the window all mods share, and the places of its tabs among theirs.
     /// </summary>
-    public void ChoosePriorities() => _page = Page.Priorities;
+    const string WindowId = "production";
+    const int CrewTab = 10, PrioritiesTab = 20, MachinesTab = 30, SetsTab = 40;
+
+    readonly Colony _colony;
+    Alerts _alerts = null!;
 
     /// <summary>
-    /// Adds the buttons that open and close the priorities and the machine list to the command dock's column of windows, which is narrow and shows
-    /// only two buttons of mods, and Ctrl+K for the crew.
+    /// Registers the screen's pages as tabs of the shared window, and Ctrl+K for the crew.
     /// </summary>
-    public void AddButtons(ModContext context)
+    public void Register(ModContext context)
     {
-        AddButton(context, "priorities", Text.Of("Prio"), Text.Of("Work priorities of all characters"), Page.Priorities);
-        AddButton(context, "machines", Text.Of("Mach"), Text.Of("All machines and what they make"), Page.Machines);
-        context.AddKeyAction("crew", "Job Manager: crew", _ => Toggle(context, Page.Crew), Binding.Of(Key.K).With(KeyModifiers.Ctrl));
-    }
-
-    void AddButton(ModContext context, string id, string label, string tooltip, Page page) =>
-        context.MeitouUi.AddNavButton(id, label, _ => IsShown(context) && _page == page, _ => Toggle(context, page), tooltip);
-
-    void Toggle(ModContext context, Page page)
-    {
-        if (IsShown(context) && _page == page)
+        _alerts = new(_colony, CrewScreen.Warnings);
+        _alerts.Register(context);
+        _colony.Start(_alerts.Look);
+        _colony.AddPanel(WindowId, (canvas, player, _, r) =>
         {
-            Player(context)!.FaithfulScreens.Close("overview");
-            return;
-        }
-
-        _page = page;
-        context.Interface.OpenScreen(ModScreen.Overview, new(Tab: Tab));
+            float pad = 10f * canvas.Scale;
+            Draw(canvas, player, new(r.X + pad, r.Y + pad, r.Width - pad * 2, r.Height - pad * 2), canvas.Scale, false);
+        });
+        AddTab(CrewTab, Page.Crew, Text.Of("Crew"), Text.Of("What everyone does, and why the idle ones do not"), alerts: () => _alerts.Count);
+        AddTab(PrioritiesTab, Page.Priorities, Text.Of("Priorities"), Text.Of("Work priorities of all characters"));
+        AddTab(MachinesTab, Page.Machines, Text.Of("Machines"), Text.Of("All machines and what they make"));
+        AddTab(SetsTab, Page.Sets, Text.Of("Sets"), Text.Of("Whole loadouts to make"), () => _colony.Player() is { } player && SetScreen.SetsOf(player) is not null);
+        context.AddKeyAction("crew", "Job Manager: crew", _ => Colony.Toggle(CrewTab), Binding.Of(Key.K).With(KeyModifiers.Ctrl));
     }
 
-    static bool IsShown(ModContext context) =>
-        Player(context) is { } player && player.FaithfulScreens.IsOpen("overview") && player.FaithfulScreens.GetTab("overview", "TabsMain") == Tab;
+    void AddTab(int order, Page page, string name, string tooltip, Func<bool>? shown = null, Func<int>? alerts = null) =>
+        _colony.AddTab(order, name, tooltip, WindowId, alerts, shown: shown, chosen: () => _page == page, choose: () => _page = page);
 
     /// <summary>
-    /// The game's interface behind the mods' one.
+    /// Opens the window on a machine.
     /// </summary>
-    static PlayerInterface? Player(ModContext context)
+    public void OpenMachine(string site)
     {
-        object? host = context.Interface._hub._host;
-        var field = host is null ? null : AccessTools.GetDeclaredFields(host.GetType()).Find(f => f.FieldType == typeof(PlayerInterface));
-
-        return field?.GetValue(host) as PlayerInterface;
+        Choose(site);
+        Colony.Go(MachinesTab);
     }
+
+    /// <summary>
+    /// Opens the window on the work priorities.
+    /// </summary>
+    public static void OpenPriorities() => Colony.Go(PrioritiesTab);
 
     #endregion
 
     #region Drawing
 
-    void Draw(KitCanvas canvas, PlayerInterface player, UiRect r, float s)
+    /// <summary>
+    /// Draws the page chosen, under a switch of the pages where there are no tabs.
+    /// </summary>
+    void Draw(KitCanvas canvas, PlayerInterface player, UiRect r, float s, bool pageSwitch)
     {
         var production = player.Production;
         if (production.CraftStation != _gameChoice)
@@ -212,14 +221,10 @@ sealed class ProductionTab
             if (_gameChoice is not null) Choose(_gameChoice);
         }
 
-        float bar = 24f * s;
         var sets = SetScreen.SetsOf(player);
         string[] pages = sets is null ? Pages : PagesWithSets;
         if ((int)_page >= pages.Length) _page = Page.Machines;
-        var page = (Page)canvas.SegmentedSwitch(PageId, new(r.X, r.Y, 130f * pages.Length * s, bar), pages, (int)_page);
-        if (page != _page) Leave(canvas);
-        _page = page;
-        r = new(r.X, r.Y + bar + 9f * s, r.Width, r.Height - bar - 9f * s);
+        if (pageSwitch) DrawPageSwitch(canvas, pages, ref r, s);
         if (_page != Page.Machines)
         {
             if (_page == Page.Priorities) _priorities.Draw(canvas, player, r, s);
@@ -238,7 +243,9 @@ sealed class ProductionTab
 
         float gap = 10f * s;
         float left = MathF.Round(r.Width * 0.27f);
-        DrawMachines(canvas, player, machines, new(r.X, r.Y, left, r.Height), s);
+        float chains = 30f * s;
+        DrawMachines(canvas, player, machines, new(r.X, r.Y, left, r.Height - chains), s);
+        DrawChains(canvas, player, new(r.X, r.Y + r.Height - chains + 6f * s, left, chains - 6f * s), s);
 
         var right = new UiRect(r.X + left + gap, r.Y, r.Width - left - gap, r.Height);
         if (chosen is null)
@@ -252,6 +259,25 @@ sealed class ProductionTab
         DrawLines(canvas, player, chosen, options, new(right.X, right.Y, right.Width, lines), s);
         if (chosen.Craft is not null)
             DrawRecipes(canvas, player, chosen, options, new(right.X, right.Y + lines + gap, right.Width, right.Height - lines - gap), s);
+    }
+
+    static void DrawChains(KitCanvas canvas, PlayerInterface player, UiRect r, float s)
+    {
+        bool on = player.Session.CurrentSnapshot.Extra<WorkersView>()?.Chaining.Contains(player.Viewer.Faction) == true;
+        string tooltip = Text.Of("When a bench lacks a material that another machine of the outpost can make, a line for it is added\n"
+            + "at the top there, and goes when it is no longer needed. Machines held at a stock limit go on for it too");
+        if (canvas.TickBox(KitMotion.Id(Scope + 31), r with { Width = r.Height }, on, tooltip))
+            player.Say(new SetChains(!on) { Tick = player.Session.CommandTick });
+        KitParts.DrawText(canvas, Text.Of("Make missing materials too"), r with { X = r.X + r.Height + 8f * s, Width = r.Width - r.Height - 8f * s }, 0, 12f * s, canvas.Tokens.PaperLight);
+    }
+
+    void DrawPageSwitch(KitCanvas canvas, string[] pages, ref UiRect r, float s)
+    {
+        float bar = 24f * s;
+        var page = (Page)canvas.SegmentedSwitch(PageId, new(r.X, r.Y, 130f * pages.Length * s, bar), pages, (int)_page);
+        if (page != _page) Leave(canvas);
+        _page = page;
+        r = new(r.X, r.Y + bar + 9f * s, r.Width, r.Height - bar - 9f * s);
     }
 
     /// <summary>
@@ -337,12 +363,13 @@ sealed class ProductionTab
     /// <summary>
     /// Closes the screen, selects the machine and moves the camera there.
     /// </summary>
-    static void Show(PlayerInterface player, string site)
+    void Show(PlayerInterface player, string site)
     {
         if (!CanShow(player, site)) return;
 
         var building = player.Session.CurrentSnapshot.Buildings.First(b => b.Id == site);
         player.FaithfulScreens.Close("overview");
+        _colony.Close(WindowId);
         player.FocusPosition(player.BuildingSelection.SelectHouse(site, building.Position) ?? building.Position);
     }
 
@@ -625,8 +652,9 @@ sealed class ProductionTab
     {
         if (!ReferenceEquals(_copiedIn, player.Session)) _copied = [];
 
-        // The lines of sets stay with their set.
+        // The lines of sets and chains stay with them.
         var ofSets = SetScreen.SetsOf(player)?.SelectMany(set => set.Pieces).Select(p => p.Line).ToHashSet() ?? [];
+        ofSets.UnionWith(player.Session.CurrentSnapshot.Extra<WorkersView>()?.Chains.Select(c => c.Line) ?? []);
         lines = [.. lines.Where(l => !ofSets.Contains(l.Id))];
         float width = (r.Width - 4f * s) / 2;
         if (canvas.ForgedButton(KitMotion.Id(Scope + 24), new(r.X, r.Y, width, r.Height), "Copy queue", disabled: lines.Count == 0, fontSize: 11f,
@@ -686,6 +714,8 @@ sealed class ProductionTab
 
         float y = r.Y + 28f * s, h = 24f * s;
         var set = line.Id == Guid.Empty ? null : SetScreen.SetsOf(player)?.FirstOrDefault(set => set.Pieces.Any(p => p.Line == line.Id));
+        var chain = line.Id == Guid.Empty ? null : player.Session.CurrentSnapshot.Extra<WorkersView>()?.Chains.FirstOrDefault(c => c.Line == line.Id);
+        bool own = set is null && chain is null;
         if (set is not null)
         {
             // How many are made, and of what, is the set's: here its line is put in order, paused and limited.
@@ -693,13 +723,19 @@ sealed class ProductionTab
             if (canvas.ForgedButton(Id(30, line, index), new(r.X + 8f * s, y, 368f * s, h), wanted, fontSize: 11.5f, uppercase: false,
                 tooltip: Text.Of("Part of a set. Click to change how many are made"))) s_shown!._page = Page.Sets;
         }
+        else if (chain is not null)
+        {
+            string wanted = Text.Of("For {1}: {2} of {3} in stock", ItemName(player, chain.ForItem), line.Have, line.Amount);
+            if (canvas.ForgedButton(Id(32, line, index), new(r.X + 8f * s, y, 368f * s, h), wanted, fontSize: 11.5f, uppercase: false,
+                tooltip: Text.Of("Added because this material was missing. Click to see what it is for"))) s_shown!.Choose(chain.ForSite);
+        }
         else
         {
             int mode = canvas.SegmentedSwitch(Id(8, line, index), new(r.X + 8f * s, y, 230f * s, h), Modes, (int)line.Mode);
             if (mode != (int)line.Mode) Send(LineChange.Mode, mode);
         }
 
-        if (set is null && line.Mode != MakeMode.Unlimited)
+        if (own && line.Mode != MakeMode.Unlimited)
         {
             int by = canvas.StepperPill(Id(9, line, index), new(r.X + 246f * s, y, 130f * s, h), Text.Of("{1}/{2}", line.Have, line.Amount), true, true,
                 Text.Of(line.Mode == MakeMode.Stock ? "In the outpost / wanted: in storage, in machines and on their way. Shift: 10 at a time" : "Made / wanted. Shift: 10 at a time"), false);
@@ -709,7 +745,7 @@ sealed class ProductionTab
         float right = r.X + r.Width - 8f * s;
         if (machine.Craft is not null)
         {
-            if (set is null)
+            if (own)
             {
                 right -= 28f * s;
                 if (canvas.ForgedButton(Id(10, line, index), new(right + 4f * s, y, 24f * s, h), "x", danger: true, fontSize: 11f, uppercase: false, tooltip: Text.Of("Remove")))
@@ -729,6 +765,18 @@ sealed class ProductionTab
             Send(LineChange.Pause, 0);
 
         DrawLimits(canvas, player, machine, line, index, new(r.X + 8f * s, r.Y + 56f * s, r.Width - 16f * s, 24f * s), Send, s);
+    }
+
+    /// <summary>
+    /// The name of an item some bench of the player's can make.
+    /// </summary>
+    static string ItemName(PlayerInterface player, string item)
+    {
+        foreach (var options in player.Session.CurrentSnapshot.Crafts.Values)
+            foreach (var option in options)
+                if (option.Key == item || option.Key.StartsWith(item + "|", StringComparison.Ordinal)) return option.Name;
+
+        return player.Session.CurrentSnapshot.Machines.FirstOrDefault(m => m.Output?.Item == item)?.Output?.Name ?? Text.Of("another bench");
     }
 
     /// <summary>

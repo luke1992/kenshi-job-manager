@@ -23,7 +23,7 @@ sealed class MachinePanel(ModContext context, ProductionTab production) : IUiExt
     IEnumerable<UiBuildingAction> Buttons(UiBuildingContext panel)
     {
         if (Machine(panel) is not { } machine) return [];
-        if (context.MeitouUi.Active) return [new(Text.Of("Production"), Text.Of("What this machine makes, and how much"), () => Open(machine.Site))];
+        if (context.MeitouUi.Active) return [new(Text.Of("Production"), Text.Of("What this machine makes, and how much"), () => production.OpenMachine(machine.Site))];
         if (machine is not { Craft: null, Output: { } made }) return [];
 
         var (caption, next) = OrderOf(panel, made)?.Mode switch
@@ -34,12 +34,6 @@ sealed class MachinePanel(ModContext context, ProductionTab production) : IUiExt
         };
 
         return [new(caption, Text.Of("Click to change: infinite, until in stock, a set amount"), () => Send(panel, LineChange.Mode, (int)next))];
-    }
-
-    void Open(string site)
-    {
-        production.Choose(site);
-        context.Interface.OpenScreen(ModScreen.Overview, new(Tab: ProductionTab.Tab));
     }
 
     IEnumerable<UiBuildingRow> Bars(UiBuildingContext panel)

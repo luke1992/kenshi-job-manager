@@ -9,7 +9,7 @@ namespace JobManager;
 /// The priorities window: the faction's characters, squad by squad, by the kinds of work, a click on a cell goes from none to 1 and on to 4;
 /// a kind's name opens its settings, which hold for the whole faction. The Meitou interface has <see cref="PriorityScreen"/> in its place.
 /// </summary>
-sealed class PriorityWindow(ModContext context, ProductionTab production)
+sealed class PriorityWindow(ModContext context)
 {
     /// <summary>
     /// The window's id.
@@ -69,8 +69,7 @@ sealed class PriorityWindow(ModContext context, ProductionTab production)
         if (context.MeitouUi.Active)
         {
             context.Interface.CloseWindow(JobWindow.WindowId);
-            production.ChoosePriorities();
-            context.Interface.OpenScreen(ModScreen.Overview, new(Tab: ProductionTab.Tab));
+            ProductionTab.OpenPriorities();
             return;
         }
 

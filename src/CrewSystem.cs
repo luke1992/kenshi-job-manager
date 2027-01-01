@@ -32,9 +32,9 @@ public readonly record struct WorkView(WorkKind Kind, WorkState State, string Si
 
 /// <summary>
 /// What a character is on: the job of its list it runs, null for none, whether the priorities gave it, whether it follows an order instead, and
-/// its work by priority, first to last.
+/// its work by priority, first to last, and what it is stuck on.
 /// </summary>
-public sealed record CrewMember(CharacterId Character, JobRef? Running, bool ByPriority, bool Ordered, IReadOnlyList<WorkView> Work);
+public sealed record CrewMember(CharacterId Character, JobRef? Running, bool ByPriority, bool Ordered, IReadOnlyList<WorkView> Work, StuckOn Stuck);
 
 /// <summary>
 /// The characters of all player factions.
@@ -62,6 +62,14 @@ sealed class CrewSystem : IPausedCommandHandler, ISnapshotSource
     /// </summary>
     readonly Dictionary<CharacterId, IReadOnlyList<WorkView>> _work = [];
 
+    /// <summary>
+    /// Tells who is stuck, and what each is stuck on as last looked at.
+    /// </summary>
+    public StuckWatch Watch { get; } = new();
+    readonly Dictionary<CharacterId, StuckOn> _stuck = [];
+
+    public StuckOn StuckOf(CharacterId character) => _stuck.GetValueOrDefault(character);
+
     int _next;
     CrewView? _view;
 
@@ -83,6 +91,11 @@ sealed class CrewSystem : IPausedCommandHandler, ISnapshotSource
         for (int i = 0; i < crew.Count; i++)
             if (i == _next || !_work.ContainsKey(crew[i].Id)) _work[crew[i].Id] = jobs.Explain(world, crew[i].Slot, crew[i].Cold);
 
+        if (world.Tick % LookEvery == 0)
+            foreach (var (id, slot, cold) in crew) _stuck[id] = Watch.Look(world, id, slot, cold, _work[id]);
+        foreach (var command in commands)
+            if (command is Free free) _stuck.Remove(free.Character);
+
         if (_view is null || commands.Count > 0 || world.Tick % LookEvery == 0) _view = new([.. crew.Select(c => Member(c.Id, c.Cold))]);
     }
 
@@ -103,7 +116,7 @@ sealed class CrewSystem : IPausedCommandHandler, ISnapshotSource
     {
         var job = cold.Running is { Source: TaskSource.Job, Implicit: false } run && run.Job >= 0 && run.Job < cold.Jobs.Count ? cold.Jobs[run.Job] : null;
 
-        return new(id, job is null ? null : JobRef.Of(job), job is not null && ReservedJob.RoleOf(job) is not null, cold.Running is { Source: TaskSource.Order }, _work[id]);
+        return new(id, job is null ? null : JobRef.Of(job), job is not null && ReservedJob.RoleOf(job) is not null, cold.Running is { Source: TaskSource.Order }, _work[id], _stuck.GetValueOrDefault(id));
     }
 }
 
@@ -132,12 +145,14 @@ sealed class CrewViewCodec : ISnapshotExtraCodec<CrewView>
                 writer.Write((byte)work.Stuck.Kind);
                 writer.Write(work.Stuck.Item ?? "");
             }
+
+            writer.Write((byte)member.Stuck);
         }
     }
 
     /// <inheritdoc/>
     public CrewView Read(BinaryReader reader) => new(Wire.ReadList(reader, r =>
-        new CrewMember(Wire.ReadCharacter(r), r.ReadBoolean() ? Wire.ReadJob(r) : null, r.ReadBoolean(), r.ReadBoolean(), Wire.ReadList(r, ReadWork))));
+        new CrewMember(Wire.ReadCharacter(r), r.ReadBoolean() ? Wire.ReadJob(r) : null, r.ReadBoolean(), r.ReadBoolean(), Wire.ReadList(r, ReadWork), (StuckOn)r.ReadByte())));
 
     static WorkView ReadWork(BinaryReader reader) =>
         new((WorkKind)reader.ReadByte(), (WorkState)reader.ReadByte(), reader.ReadString(),

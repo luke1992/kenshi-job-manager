@@ -20,6 +20,8 @@ public sealed class JobManagerMod : IMod
         context.RegisterCommand("set-line", new SetLineCodec(), (world, command) => world.Players.SeatOf(command) is not null);
         context.RegisterCommand("paste-lines", new PasteLinesCodec(), (world, command) => world.Players.SeatOf(command) is not null);
         context.RegisterCommand("edit-set", new EditSetCodec(), (world, command) => world.Players.SeatOf(command) is not null);
+        context.RegisterCommand("set-chains", new SetChainsCodec(), (world, command) => world.Players.SeatOf(command) is not null);
+        context.RegisterCommand("free", new FreeCodec(), (world, command) => Seats.May(world, command, command.Character));
         ReservedJob.Hide(context.Harmony);
         ProductionCount.Watch(context.Harmony);
         HaulClaims.Watch(context.Harmony);
@@ -29,11 +31,11 @@ public sealed class JobManagerMod : IMod
         context.RegisterSnapshotExtra("crew", new CrewViewCodec());
 
         var production = new ProductionTab(context);
-        var priorities = new PriorityWindow(context, production);
+        var priorities = new PriorityWindow(context);
         priorities.Register();
         new JobWindow(context, priorities).Register();
         ProductionTab.Replace(context.Harmony, production);
-        production.AddButtons(context);
+        production.Register(context);
         context.AddUi(new MachinePanel(context, production));
     }
 }

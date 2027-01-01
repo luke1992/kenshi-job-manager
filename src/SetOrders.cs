@@ -71,7 +71,7 @@ sealed class SetOrders
     /// <summary>
     /// A bench that can make an item, and how.
     /// </summary>
-    readonly record struct Offer(Machine Machine, CraftOption Option);
+    public readonly record struct Offer(Machine Machine, CraftOption Option);
 
     /// <summary>
     /// The orders, by the player faction's place in the roster and the loadout's id.
@@ -233,7 +233,7 @@ sealed class SetOrders
     /// <summary>
     /// What the faction's benches can make by its research, by item.
     /// </summary>
-    static ILookup<string, Offer> Offers(World world, ProductionSystem production, PlayerFaction faction) =>
+    public static ILookup<string, Offer> Offers(World world, ProductionSystem production, PlayerFaction faction) =>
         world.Machines.CraftStations
             .Where(m => m is { Craft: not null, Data.Craft: not null } && world.Buildings.Find(m.Site) is { Complete: true } site && site.Owner == faction.Index)
             .SelectMany(m => m.Data.Craft!.Options.Where(o => production.CanCraft(faction.Research, m.Data.Craft, o)).Select(o => new Offer(m, o)))
@@ -299,7 +299,7 @@ sealed class SetOrders
     /// <summary>
     /// The benches that can make an item, a weapon of the best model its qualities allow; the one with the shortest queue first.
     /// </summary>
-    static IEnumerable<Offer> BestOffers(ILookup<string, Offer> offers, LoadoutItem item)
+    public static IEnumerable<Offer> BestOffers(ILookup<string, Offer> offers, LoadoutItem item)
     {
         var able = offers[item.Record].Where(o => StillMakes(o.Option, item)).ToArray();
         if (able.Length == 0) return [];

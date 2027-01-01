@@ -90,9 +90,10 @@ sealed class MachineOrders
     }
 
     /// <summary>
-    /// Finds what is not to be made now. A machine out of the world keeps its order.
+    /// Finds what is not to be made now. A machine out of the world keeps its order. <paramref name="least"/> is what the benches need of a
+    /// machine's product, by its building, above its own limit.
     /// </summary>
-    public void Look(World world, StockCheck stock)
+    public void Look(World world, StockCheck stock, IReadOnlyDictionary<string, int> least)
     {
         var held = new HashSet<Product>();
         _stock.Clear();
@@ -109,7 +110,7 @@ sealed class MachineOrders
             if (world.Machines.Find(product.Site)?.Output?.Recipe.Item != product.Item || stock.At(product.Site) is not { } goods) continue;
 
             _stock[product] = goods.Stock;
-            if (goods.Stock >= order.Amount) held.Add(product);
+            if (goods.Stock >= Math.Max(order.Amount, least.GetValueOrDefault(product.Site))) held.Add(product);
         }
 
         _held = held;

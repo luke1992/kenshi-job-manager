@@ -17,7 +17,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// <summary>
     /// The version of the save data's layout.
     /// </summary>
-    const int SaveVersion = 9;
+    const int SaveVersion = 10;
 
     /// <summary>
     /// The layout before it, which held one job by priority without its role: still read.
@@ -33,6 +33,11 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// The layout before it told who was on the way to put things away: still read.
     /// </summary>
     const int NoTripsVersion = 8;
+
+    /// <summary>
+    /// The layout before the chains: still read.
+    /// </summary>
+    const int NoChainsVersion = 9;
 
     /// <summary>
     /// The bit that tells, beside the trip under way, that a character's work led it away from home.
@@ -68,6 +73,11 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// The production of the Loadout Manager mod's loadouts.
     /// </summary>
     readonly SetOrders _sets = new();
+
+    /// <summary>
+    /// The lines for materials the benches lack.
+    /// </summary>
+    readonly Chains _chains = new();
 
     /// <summary>
     /// The storages as the last look found them.
@@ -188,7 +198,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     {
         if (command is SetLine line)
         {
-            if (line.Change is LineChange.Mode or LineChange.Step && _sets.Owns(line.Line)) return;
+            if (line.Change is LineChange.Mode or LineChange.Step && (_sets.Owns(line.Line) || _chains.Owns(line.Line))) return;
 
             ulong only = 0;
             if (line.Change == LineChange.Worker && !line.Worker.IsNone)
@@ -211,6 +221,19 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         if (command is EditSet edit)
         {
             if (RosterPlace(world, world.Players.SeatOf(edit)?.Faction) is >= 0 and var at) _sets.Change(world, _benches, at, edit);
+            return;
+        }
+
+        if (command is SetChains chains)
+        {
+            if (RosterPlace(world, world.Players.SeatOf(chains)?.Faction) is >= 0 and var chained) _chains.Switch(world, _benches, chained, chains.On);
+            _look = true;
+            return;
+        }
+
+        if (command is Free free)
+        {
+            if (Seats.May(world, free, free.Character)) SetFree(world, free.Character);
             return;
         }
 
@@ -254,6 +277,31 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         if (!_workers.TryGetValue(cold.LastingId.Value, out var worker)) _workers[cold.LastingId.Value] = worker = new();
         if (command is SetJobs jobs) Change(world, cold, worker, jobs);
         else if (command is SetPriority priority) Change(cold, worker, priority);
+        _look = true;
+    }
+
+    /// <summary>
+    /// Ends all a stuck character is on, its orders too, so that it chooses anew; one that does not get on takes a step back first.
+    /// </summary>
+    void SetFree(World world, CharacterId character)
+    {
+        if (!world.Characters.TryResolveNext(character, out int slot) || world.Characters.Cold(slot) is not { DiedTick: < 0 } cold) return;
+
+        var crew = world.SystemOf<CrewSystem>();
+        if (crew?.StuckOf(character) == StuckOn.Way) StuckWatch.StepBack(world, slot);
+        crew?.Watch.Forget(character);
+
+        Meitou.Simulation.Player.PlayerOrders.Stop(world, slot, cold);
+        Fallback.Drop(world, slot, cold);
+        if (_workers.TryGetValue(cold.LastingId.Value, out var worker))
+        {
+            (worker.Trip, worker.HomeWalk, worker.SentFor, worker.Leg, worker.SettledUntil) = (null, null, null, null, 0);
+            worker.Stops.Clear();
+            // One that stands too far from its work goes home.
+            worker.Strayed |= WayHome.Nearest(world, cold, world.Characters.Next[slot].Position) is { Far: > WayHome.Away };
+        }
+
+        DecisionSystem.Request(cold);
         _look = true;
     }
 
@@ -431,10 +479,11 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         _able.Clear();
         StockpileGuard.Know(world);
         var stock = new StockCheck(world, Stockpiles);
-        _orders.Look(world, stock);
+        _orders.Look(world, stock, _chains.Least);
         _crew = new(world, (cold, k) => _workers.TryGetValue(cold.LastingId.Value, out var w) && w.Blocked.ContainsKey(Saved(world, cold.Jobs[k])));
         _sets.Look(world, _benches, (faction, machine, now) => BestAt(world, faction, machine, now));
         _benches.Look(world, stock, _crew);
+        if (world.SystemOf<ProductionSystem>() is { } production) _chains.Look(world, _benches, stock, Stockpiles, faction => SetOrders.Offers(world, production, faction));
         if (_workers.Count == 0) return;
 
         _stock = stock;
@@ -541,6 +590,28 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             .Explain(slot, cold, worker, KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold)))),
                 machine => IsHeld(world, machine));
     }
+
+    /// <summary>
+    /// Whether a bench of the player faction at <paramref name="place"/> in the roster can make an item. The Trade Post mod asks it by its name.
+    /// </summary>
+    public bool CanMake(World world, int place, string item) => OffersFor(world, place, item).Any();
+
+    /// <summary>
+    /// Adds a line for <paramref name="count"/> of an item to the bench with the shortest queue that can make it; false when none can. The Trade Post mod
+    /// calls it by its name.
+    /// </summary>
+    public bool Request(World world, int place, string item, int count)
+    {
+        var id = new Guid(System.Security.Cryptography.MD5.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"request/{place}/{item}/{count}/{world.Tick}"))));
+        _look = true;
+
+        return OffersFor(world, place, item).Any(o => _benches.Add(world, o.Machine, o.Option.Key, id, MakeMode.Amount, Math.Clamp(count, 1, JobRule.MaxStock), CraftBillSettings.AnyStockGrade, false));
+    }
+
+    static IEnumerable<SetOrders.Offer> OffersFor(World world, int place, string item) =>
+        world.SystemOf<ProductionSystem>() is { } production && place >= 0 && place < world.Players.Factions.Count
+            ? SetOrders.Offers(world, production, world.Players.Factions[place])[item].OrderByDescending(o => o.Option.Level).ThenBy(o => o.Machine.Craft!.Queue.Count)
+                .ThenBy(o => o.Machine.Site, StringComparer.Ordinal) : [];
 
     /// <summary>
     /// How many characters could work at the machine as things are set: those with a priority on its kind of work whom its limits let.
@@ -780,7 +851,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         StationView[] stations = [.. Stations(world)];
 
-        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations), Materials(world), _sets.View, Stockpiles.View(world));
+        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations), Materials(world), _sets.View, Stockpiles.View(world), _chains.View(), _chains.Factions(world));
     }
 
     #endregion
@@ -830,6 +901,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         _orders.Write(writer);
         _benches.Write(writer);
         _sets.Write(writer);
+        _chains.Write(writer);
     }
 
     /// <inheritdoc/>
@@ -837,7 +909,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     {
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         int version = reader.ReadInt32();
-        if (version is not (SaveVersion or NoTripsVersion or NoSetsVersion or OneJobVersion)) throw new InvalidDataException($"Job Manager save data of version {version}; this mod reads up to {SaveVersion}");
+        if (version is not (SaveVersion or NoChainsVersion or NoTripsVersion or NoSetsVersion or OneJobVersion)) throw new InvalidDataException($"Job Manager save data of version {version}; this mod reads up to {SaveVersion}");
 
         _workers.Clear();
         _kinds.Clear();
@@ -860,7 +932,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
                 held[h] = new(reader.ReadInt32(), reader.ReadString(), version == OneJobVersion ? HeldRole.Work : (HeldRole)reader.ReadByte());
 
             // Older layouts do not tell: a walk under way counts as one to a storage, which the next trip replaced anyway.
-            int ways = version < SaveVersion ? 1 : reader.ReadByte();
+            int ways = version <= NoTripsVersion ? 1 : reader.ReadByte();
             worker.TripLoaded = (ways & 1) != 0;
             worker.Strayed = (ways & StrayedBit) != 0;
             worker.Held = held;
@@ -884,6 +956,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         _benches.Read(reader);
         if (version >= NoTripsVersion) _sets.Read(reader);
         else _sets.Clear();
+        if (version > NoChainsVersion) _chains.Read(reader);
+        else _chains.Clear();
     }
 
     /// <inheritdoc/>
@@ -911,6 +985,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         _orders.Hash(ref hasher);
         _benches.Hash(ref hasher);
         _sets.Hash(ref hasher);
+        _chains.Hash(ref hasher);
     }
 
     static void Hash(ref StateHasher hasher, JobRule rule)

@@ -6,6 +6,21 @@ using Meitou.Simulation.Production;
 namespace JobManager;
 
 /// <summary>
+/// Turns on or off that the giver's benches make the materials others lack.
+/// </summary>
+public sealed record SetChains(bool On) : SimCommand, IPausedCommand;
+
+/// <summary>
+/// Ends all a stuck character is on, so that it chooses anew.
+/// </summary>
+public sealed record Free(CharacterId Character) : SimCommand, IPausedCommand;
+
+/// <summary>
+/// A production line for a material that is lacking, and the bench and the item it is for.
+/// </summary>
+public sealed record ChainView(Guid Line, string ForSite, string ForItem);
+
+/// <summary>
 /// Changes one setting on jobs of a character. Applied at once while the game is paused, like the game's own job buttons.
 /// </summary>
 public sealed record SetJobs(CharacterId Character, IReadOnlyList<JobRef> Jobs, JobSetting Setting, int Value) : SimCommand, IPausedCommand;
@@ -259,7 +274,8 @@ public sealed record KeptView(string Site, IReadOnlyList<string> Items);
 /// </summary>
 public sealed record WorkersView(IReadOnlyList<WorkerView> Workers, IReadOnlyList<KindsView> Kinds, IReadOnlyList<OrderView> Orders,
     IReadOnlyList<BenchView> Benches, IReadOnlyList<StationView> Stations, IReadOnlyList<LevelsView> Levels,
-    IReadOnlyList<MaterialsView> Materials, IReadOnlyList<SetView>? Sets, IReadOnlyList<KeptView> Kept)
+    IReadOnlyList<MaterialsView> Materials, IReadOnlyList<SetView>? Sets, IReadOnlyList<KeptView> Kept,
+    IReadOnlyList<ChainView> Chains, IReadOnlyList<int> Chaining)
 {
     /// <summary>
     /// What is set on <paramref name="character"/>; null for nothing.
@@ -456,6 +472,30 @@ sealed class PasteLinesCodec : ICommandCodec<PasteLines>
 }
 
 /// <summary>
+/// <see cref="SetChains"/> between a player's game and a server.
+/// </summary>
+sealed class SetChainsCodec : ICommandCodec<SetChains>
+{
+    /// <inheritdoc/>
+    public void Write(BinaryWriter writer, SetChains command) => writer.Write(command.On);
+
+    /// <inheritdoc/>
+    public SetChains Read(BinaryReader reader, long tick) => new(reader.ReadBoolean()) { Tick = tick };
+}
+
+/// <summary>
+/// <see cref="Free"/> between a player's game and a server.
+/// </summary>
+sealed class FreeCodec : ICommandCodec<Free>
+{
+    /// <inheritdoc/>
+    public void Write(BinaryWriter writer, Free command) => Wire.Write(writer, command.Character);
+
+    /// <inheritdoc/>
+    public Free Read(BinaryReader reader, long tick) => new(Wire.ReadCharacter(reader)) { Tick = tick };
+}
+
+/// <summary>
 /// <see cref="EditSet"/> between a player's game and a server.
 /// </summary>
 sealed class EditSetCodec : ICommandCodec<EditSet>
@@ -569,6 +609,17 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
             foreach (string item in kept.Items) writer.Write(item);
         }
 
+        writer.Write(view.Chains.Count);
+        foreach (var chain in view.Chains)
+        {
+            writer.Write(chain.Line.ToByteArray());
+            writer.Write(chain.ForSite);
+            writer.Write(chain.ForItem);
+        }
+
+        writer.Write(view.Chaining.Count);
+        foreach (int faction in view.Chaining) writer.Write(faction);
+
         writer.Write(view.Sets is not null);
         if (view.Sets is null) return;
 
@@ -615,7 +666,8 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
             Wire.ReadList(reader, r => new BenchView(r.ReadString(), Wire.ReadList(r, ReadLine))),
             Wire.ReadList(reader, r => new StationView(r.ReadString(), r.ReadInt32(), (WorkKind)r.ReadByte())),
             Wire.ReadList(reader, ReadLevels), Wire.ReadList(reader, ReadMaterials), null,
-            Wire.ReadList(reader, r => new KeptView(r.ReadString(), Wire.ReadList(r, i => i.ReadString()))));
+            Wire.ReadList(reader, r => new KeptView(r.ReadString(), Wire.ReadList(r, i => i.ReadString()))),
+            Wire.ReadList(reader, r => new ChainView(Wire.ReadGuid(r), r.ReadString(), r.ReadString())), Wire.ReadList(reader, r => r.ReadInt32()));
 
         return reader.ReadBoolean() ? view with { Sets = Wire.ReadList(reader, ReadSet) } : view;
     }

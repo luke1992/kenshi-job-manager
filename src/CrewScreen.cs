@@ -41,6 +41,7 @@ sealed class CrewScreen
         Working,
         Resting,
         Unable,
+        Stuck,
     }
 
     /// <summary>
@@ -95,8 +96,30 @@ sealed class CrewScreen
         var member = snapshot.Extra<CrewView>()?.Of(who.Id);
         var (stand, now) = StandOf(snapshot, who, member);
         var next = NextOf(snapshot, who, member, stand == Stand.Idle);
+        if (member is { Stuck: not StuckOn.None and var on }) return new(who, Stand.Stuck, now, next, WhyStuck(on, now, next));
 
         return new(who, stand, now, next, stand == Stand.Idle ? WhyIdle(who, member, next) : null);
+    }
+
+    /// <summary>
+    /// Says what a stuck character is stuck on.
+    /// </summary>
+    static string WhyStuck(StuckOn on, string now, List<Waiting> next) => on switch
+    {
+        StuckOn.Way => Text.Of("Does not get on: {1}", now),
+        StuckOn.Start => next.Find(w => w.Why is null) is { Name: not null } ready ? Text.Of("Does not start {1}", ready.Name) : Text.Of("Does not start its work"),
+        _ => Text.Of("Stands idle too far from its work"),
+    };
+
+    /// <summary>
+    /// The warnings of the crew: who is stuck.
+    /// </summary>
+    public static IEnumerable<(string Key, string Text)> Warnings(PlayerInterface player)
+    {
+        var snapshot = player.Session.CurrentSnapshot;
+        foreach (var member in snapshot.Extra<CrewView>()?.Members ?? [])
+            if (member.Stuck != StuckOn.None && snapshot.Characters.FirstOrDefault(c => c.Id == member.Character) is { } who && who.Faction == player.Viewer.Faction)
+                yield return ($"stuck/{member.Character}", Text.Of("{1} is stuck. {2}", who.Name, LineOf(snapshot, who).Idle));
     }
 
     static (Stand Stand, string Now) StandOf(WorldSnapshot snapshot, CharacterSnapshot who, CrewMember? member)
@@ -212,7 +235,7 @@ sealed class CrewScreen
         _search = typed;
 
         var counts = lines.CountBy(l => l.Stand).ToDictionary();
-        Stand?[] filters = [null, Stand.Idle, Stand.Working, Stand.Resting, Stand.Unable];
+        Stand?[] filters = [null, Stand.Stuck, Stand.Idle, Stand.Working, Stand.Resting, Stand.Unable];
         float width = (r.Width - search - gap * filters.Length) / filters.Length;
         for (int i = 0; i < filters.Length; i++)
         {
@@ -232,6 +255,7 @@ sealed class CrewScreen
         Stand.Idle => Text.Of("Idle"),
         Stand.Working => Text.Of("Working"),
         Stand.Resting => Text.Of("Resting"),
+        Stand.Stuck => Text.Of("Stuck"),
         _ => Text.Of("Unable"),
     };
 
@@ -267,7 +291,7 @@ sealed class CrewScreen
             rows.AddRange(found.Select(line => (squad, (Line?)line)));
         }
 
-        if (rows.Count == 0) canvas.DrawCenteredText(_stand == Stand.Idle && _search.Length == 0 ? Text.Of("Nobody is idle") : Text.Of("No matches"), well, 12f * s,
+        if (rows.Count == 0) canvas.DrawCenteredText(_stand is Stand.Idle or Stand.Stuck && _search.Length == 0 ? _stand == Stand.Idle ? Text.Of("Nobody is idle") : Text.Of("Nobody is stuck") : Text.Of("No matches"), well, 12f * s,
             canvas.Tokens.GreyedBright);
         KitParts.DrawList(canvas, ScrollId, well, rows.Count, RowHeight * s, 3f * s, s, (i, row) =>
         {
@@ -288,6 +312,7 @@ sealed class CrewScreen
 
         bool over = canvas.Input.Hovers(row);
         var fill = chosen ? UiTokens.Rgba(92, 86, 78, 0.75f)
+            : line.Stand == Stand.Stuck ? UiTokens.Rgba(104, 36, 26, over ? 0.7f : 0.5f)
             : idle ? UiTokens.Rgba(104, 66, 28, over ? 0.7f : 0.5f)
             : over ? UiTokens.Rgba(58, 49, 40, 0.75f) : UiTokens.Rgba(38, 32, 26, 0.6f);
         canvas.Renderer.Rect(row, fill, 3f * s, chosen ? canvas.Tokens.PaperLight : canvas.Tokens.PlateRimSoft, 1f);
@@ -318,6 +343,7 @@ sealed class CrewScreen
             Stand.Idle => UiTokens.Rgba(176, 112, 36, 0.95f),
             Stand.Working => UiTokens.Rgba(84, 98, 48, 0.8f),
             Stand.Resting => UiTokens.Rgba(66, 80, 98, 0.8f),
+            Stand.Stuck => UiTokens.Rgba(168, 44, 28, 0.95f),
             _ => UiTokens.Rgba(136, 48, 34, 0.85f),
         };
         canvas.Renderer.Rect(r, fill, 3f * s);
@@ -337,10 +363,14 @@ sealed class CrewScreen
             return;
         }
 
-        float text = 22f * s, button = 66f * s;
-        KitParts.DrawText(canvas, line.Who.Name, new(r.X, r.Y, r.Width - button - 8f * s, 26f * s), 2f * s, 15f * s, canvas.Tokens.PaperLight);
+        bool stuck = line.Stand == Stand.Stuck;
+        float text = 22f * s, button = 66f * s, buttons = stuck ? button * 2 + 6f * s : button;
+        KitParts.DrawText(canvas, line.Who.Name, new(r.X, r.Y, r.Width - buttons - 8f * s, 26f * s), 2f * s, 15f * s, canvas.Tokens.PaperLight);
         if (canvas.ForgedButton(KitMotion.Id(Scope + 6), new(r.X + r.Width - button, r.Y, button, 26f * s), Text.Of("Show"), fontSize: 11.5f, uppercase: false,
             tooltip: Text.Of("Selects the character and moves the camera to it"))) player.FocusMember(line.Who.Id, false);
+        if (stuck && canvas.ForgedButton(KitMotion.Id(Scope + 7), new(r.X + r.Width - buttons, r.Y, button, 26f * s), Text.Of("Free"), selected: true, fontSize: 11.5f, uppercase: false,
+            tooltip: Text.Of("Ends what it is on, your orders too, and lets it choose anew. One caught on something takes a step back")))
+            player.Say(new Free(line.Who.Id) { Tick = player.Session.CommandTick });
 
         float y = r.Y + 32f * s;
         KitParts.DrawText(canvas, line.Now, new(r.X, y, r.Width, text), 2f * s, 12.5f * s, canvas.Tokens.Main);
