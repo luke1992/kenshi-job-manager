@@ -93,7 +93,7 @@ sealed class Chains
         foreach (int place in _on.Select(o => o.Place).Distinct().Where(p => p < world.Players.Factions.Count).ToArray())
         {
             var faction = world.Players.Factions[place];
-            var makers = world.Machines.All.Where(m => m is { Craft: null, Output: not null, Data.IsStorage: false } && world.Buildings.Find(m.Site) is { Complete: true } s && s.Owner == faction.Index)
+            var makers = world.Machines.All.Where(m => m is { Craft: null, Output: not null, Data.IsStorage: false } && world.Buildings.Find(m.Site) is { Complete: true } s && s.Owner == faction.Index && !Bases.IsRemoved(world, m.Site))
                 .ToLookup(m => m.Output!.Recipe.Item, StringComparer.Ordinal);
             Look(world, benches, stock, at => stockpiles.At(world, place, at), place, faction, offers(faction), makers, least);
         }

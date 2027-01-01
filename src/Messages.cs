@@ -17,6 +17,16 @@ public sealed record SetHome(CharacterId Character, string? Home, bool Squad) : 
 public sealed record SetChains(bool On, string Base) : SimCommand, IPausedCommand;
 
 /// <summary>
+/// Takes a resource of the land out of the giver's lists, or puts it back.
+/// </summary>
+public sealed record SetRemoved(string Site, bool Removed) : SimCommand, IPausedCommand;
+
+/// <summary>
+/// A resource of the land a player's characters have worked, and whether it was taken out of the lists.
+/// </summary>
+public sealed record NodeView(string Site, bool Removed);
+
+/// <summary>
 /// Ends all a stuck character is on, so that it chooses anew.
 /// </summary>
 public sealed record Free(CharacterId Character) : SimCommand, IPausedCommand;
@@ -290,6 +300,16 @@ public sealed record WorkersView(IReadOnlyList<WorkerView> Workers, IReadOnlyLis
     IReadOnlyList<ChainView> Chains, IReadOnlyList<ChainingView> Chaining)
 {
     /// <summary>
+    /// The resources of the land among the stations.
+    /// </summary>
+    public IReadOnlyList<NodeView> Nodes { get; init; } = [];
+
+    /// <summary>
+    /// The resource of the land at a site; null for anything else.
+    /// </summary>
+    public NodeView? NodeAt(string site) => Nodes.FirstOrDefault(n => n.Site == site);
+
+    /// <summary>
     /// What is set on <paramref name="character"/>; null for nothing.
     /// </summary>
     public WorkerView? Of(CharacterId character) => Workers.FirstOrDefault(w => w.Character == character);
@@ -522,6 +542,22 @@ sealed class SetChainsCodec : ICommandCodec<SetChains>
 }
 
 /// <summary>
+/// <see cref="SetRemoved"/> between a player's game and a server.
+/// </summary>
+sealed class SetRemovedCodec : ICommandCodec<SetRemoved>
+{
+    /// <inheritdoc/>
+    public void Write(BinaryWriter writer, SetRemoved command)
+    {
+        writer.Write(command.Site);
+        writer.Write(command.Removed);
+    }
+
+    /// <inheritdoc/>
+    public SetRemoved Read(BinaryReader reader, long tick) => new(reader.ReadString(), reader.ReadBoolean()) { Tick = tick };
+}
+
+/// <summary>
 /// <see cref="Free"/> between a player's game and a server.
 /// </summary>
 sealed class FreeCodec : ICommandCodec<Free>
@@ -665,6 +701,13 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
             writer.Write(chaining.Base);
         }
 
+        writer.Write(view.Nodes.Count);
+        foreach (var node in view.Nodes)
+        {
+            writer.Write(node.Site);
+            writer.Write(node.Removed);
+        }
+
         writer.Write(view.Sets is not null);
         if (view.Sets is null) return;
 
@@ -713,7 +756,10 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
             Wire.ReadList(reader, r => new StationView(r.ReadString(), r.ReadInt32(), (WorkKind)r.ReadByte())),
             Wire.ReadList(reader, ReadLevels), Wire.ReadList(reader, ReadMaterials), null,
             Wire.ReadList(reader, r => new KeptView(r.ReadString(), Wire.ReadList(r, i => i.ReadString()))),
-            Wire.ReadList(reader, r => new ChainView(Wire.ReadGuid(r), r.ReadString(), r.ReadString())), Wire.ReadList(reader, r => new ChainingView(r.ReadInt32(), r.ReadString())));
+            Wire.ReadList(reader, r => new ChainView(Wire.ReadGuid(r), r.ReadString(), r.ReadString())), Wire.ReadList(reader, r => new ChainingView(r.ReadInt32(), r.ReadString())))
+        {
+            Nodes = Wire.ReadList(reader, r => new NodeView(r.ReadString(), r.ReadBoolean())),
+        };
 
         return reader.ReadBoolean() ? view with { Sets = Wire.ReadList(reader, ReadSet) } : view;
     }

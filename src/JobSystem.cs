@@ -18,7 +18,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// <summary>
     /// The version of the save data's layout.
     /// </summary>
-    const int SaveVersion = 11;
+    const int SaveVersion = 12;
 
     /// <summary>
     /// The layout before it, which held one job by priority without its role: still read.
@@ -44,6 +44,10 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// The layout before the bases: still read.
     /// </summary>
     const int NoBasesVersion = 10;
+    /// <summary>
+    /// The layout before resources could be taken out of the lists: still read.
+    /// </summary>
+    const int NoRemovedVersion = 11;
 
     /// <summary>
     /// The bit that tells, beside the trip under way, that a character's work led it away from home.
@@ -106,6 +110,16 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     IReadOnlySet<string>?[] _marks = [];
 
     /// <summary>
+    /// The resources of the land the player took out of the lists.
+    /// </summary>
+    readonly RemovedNodes _removed = new();
+
+    /// <summary>
+    /// Their sites, another set when any changed. The other mods ask it by its name.
+    /// </summary>
+    public IReadOnlySet<string> RemovedSites => _removed.Sites;
+
+    /// <summary>
     /// Who fetches which goods.
     /// </summary>
     public HaulClaims Claims { get; } = new();
@@ -165,6 +179,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         foreach (var command in commands)
         {
             TakeOver(world, command);
+            if (command is AddJob { Site: { } worked } && world.Players.SeatOf(command) is { } seat && world.Buildings.Find(worked)?.Owner == seat.Faction.Index
+                && _removed.PutBack(worked)) Relist(world);
             Apply(world, command);
         }
 
@@ -254,6 +270,12 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             return;
         }
 
+        if (command is SetRemoved removed)
+        {
+            if (_removed.Change(world, removed)) Relist(world);
+            return;
+        }
+
         if (command is SetHome home)
         {
             SetHome(world, home);
@@ -300,6 +322,16 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         if (!_workers.TryGetValue(cold.LastingId.Value, out var worker)) _workers[cold.LastingId.Value] = worker = new();
         if (command is SetJobs jobs) Change(world, cold, worker, jobs);
         else if (command is SetPriority priority) Change(cold, worker, priority);
+        _look = true;
+    }
+
+    /// <summary>
+    /// Has the bases and the work looked at again at once.
+    /// </summary>
+    void Relist(World world)
+    {
+        Bases.Look(world);
+        _view = null;
         _look = true;
     }
 
@@ -399,7 +431,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         if (!slots.TrueForAll(slot => GiveIds(world, world.Characters.IdOf(slot), []))) return false;
 
-        var stations = world.Machines.All.Where(m => WorkKinds.IsTrade(m.Data) && world.Buildings.Find(m.Site) is { Complete: true } site && site.Owner == faction.Index)
+        var stations = world.Machines.All.Where(m => WorkKinds.IsTrade(m.Data) && world.Buildings.Find(m.Site) is { Complete: true } site && site.Owner == faction.Index
+                && !Bases.IsRemoved(world, m.Site))
             .SelectMany(m => WorkKinds.Stations.Where(k => WorkKinds.JobsAt(m.Data, k).Length > 0).Select(k => (k, m))).ToArray();
 
         // Each base's people are shared out among its own stations.
@@ -947,7 +980,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         StationView[] stations = [.. Stations(world)];
 
-        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations), Materials(world), _sets.View, Stockpiles.View(world), _chains.View(), _chains.Chaining(world));
+        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations), Materials(world), _sets.View, Stockpiles.View(world), _chains.View(), _chains.Chaining(world)) { Nodes = _removed.View(world) };
     }
 
     #endregion
@@ -1000,6 +1033,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         _benches.Write(writer);
         _sets.Write(writer);
         _chains.Write(writer);
+        _removed.Write(writer);
     }
 
     /// <inheritdoc/>
@@ -1007,7 +1041,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     {
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         int version = reader.ReadInt32();
-        if (version is not (SaveVersion or NoBasesVersion or NoChainsVersion or NoTripsVersion or NoSetsVersion or OneJobVersion)) throw new InvalidDataException($"Job Manager save data of version {version}; this mod reads up to {SaveVersion}");
+        if (version is not (SaveVersion or NoRemovedVersion or NoBasesVersion or NoChainsVersion or NoTripsVersion or NoSetsVersion or OneJobVersion)) throw new InvalidDataException($"Job Manager save data of version {version}; this mod reads up to {SaveVersion}");
 
         _workers.Clear();
         _kinds.Clear();
@@ -1057,6 +1091,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         else _sets.Clear();
         if (version > NoChainsVersion) _chains.Read(reader, version > NoBasesVersion);
         else _chains.Clear();
+        if (version > NoRemovedVersion) _removed.Read(reader);
+        else _removed.Clear();
     }
 
     /// <inheritdoc/>
@@ -1086,6 +1122,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         _benches.Hash(ref hasher);
         _sets.Hash(ref hasher);
         _chains.Hash(ref hasher);
+        _removed.Hash(ref hasher);
     }
 
     static void Hash(ref StateHasher hasher, JobRule rule)

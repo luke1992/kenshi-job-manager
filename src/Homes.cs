@@ -17,9 +17,11 @@ static class Homes
     static readonly float Within = MathF.Sqrt(ProductionSystem.JobRangeSq);
 
     /// <summary>
-    /// Whether a building is where the character works: in its base, or in none. Any thread.
+    /// Whether a building is where the character works: in its base, or in none, and not one the player took out of the lists. Any thread.
     /// </summary>
-    public static bool Includes(World world, Worker? worker, string site) =>
+    public static bool Includes(World world, Worker? worker, string site) => !Bases.IsRemoved(world, site) && InHome(world, worker, site);
+
+    static bool InHome(World world, Worker? worker, string site) =>
         worker?.Home is not { Length: > 0 } home || Bases.KeyOf(world, site) is var at && (at.Length == 0 || at == home);
 
     /// <summary>

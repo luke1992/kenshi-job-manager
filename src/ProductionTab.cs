@@ -77,6 +77,11 @@ sealed class ProductionTab
     Stand? _stand;
     Sort _sort;
 
+    /// <summary>
+    /// Whether the list shows the resources taken out of it instead, of all bases.
+    /// </summary>
+    bool _shelf;
+
     string _recipeSearch = "";
 
     /// <summary>
@@ -290,11 +295,14 @@ sealed class ProductionTab
     /// <summary>
     /// The player's finished machines that make something, by type: the kind of work, then the skill, then machines of the same building together.
     /// </summary>
-    static List<MachineSnapshot> Machines(PlayerInterface player)
+    List<MachineSnapshot> Machines(PlayerInterface player)
     {
         var snapshot = player.Session.CurrentSnapshot;
+        var removed = snapshot.Extra<WorkersView>()?.Nodes.Where(n => n.Removed).Select(n => n.Site).ToHashSet(StringComparer.Ordinal) ?? [];
+        _shelf &= removed.Count > 0;
         var bases = snapshot.Extra<BasesView>();
-        var owned = snapshot.Buildings.Where(b => b.Complete && b.Owner == player.Viewer.Faction && (Colony.Base.Length == 0 || bases?.Of(b.Id)?.Key == Colony.Base)).Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
+        var owned = snapshot.Buildings.Where(b => b.Complete && b.Owner == player.Viewer.Faction && removed.Contains(b.Id) == _shelf
+            && (_shelf || Colony.Base.Length == 0 || bases?.Of(b.Id)?.Key == Colony.Base)).Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
 
         var stations = snapshot.Extra<WorkersView>()?.Stations.ToDictionary(s => s.Site) ?? [];
 
@@ -322,7 +330,7 @@ sealed class ProductionTab
         var rows = new List<(string? Header, MachineSnapshot? Machine)>();
         foreach (var group in Groups(player, machines))
         {
-            rows.Add((Text.Of("{1} ({2})", group.Name ?? Text.Of("Elsewhere"), group.Stations.Count), null));
+            rows.Add((Text.Of("{1} ({2})", group.Name ?? (_shelf ? Text.Of("Removed") : Text.Of("Elsewhere")), group.Stations.Count), null));
             foreach (var machine in group.Stations) rows.Add((null, machine));
         }
 
@@ -399,8 +407,13 @@ sealed class ProductionTab
 
         Pick(18, new(r.X, r.Y, half, height), [Text.Of("All types"), .. kinds.Select(PriorityWindow.Name)],
             _kind is { } kind ? Array.IndexOf(kinds, kind) + 1 : 0, pick => _kind = pick == 0 ? null : kinds[pick - 1], Text.Of("Show one kind of work"));
-        Pick(19, new(r.X + half + gap, r.Y, half, height), [Text.Of("Any state"), .. Stands.Select(NameOf)],
-            _stand is { } stand ? Array.IndexOf(Stands, stand) + 1 : 0, pick => _stand = pick == 0 ? null : Stands[pick - 1], Text.Of("Show machines in one state"));
+        string[] shelf = view?.Nodes.Any(n => n.Removed) == true ? [Text.Of("Removed")] : [];
+        Pick(19, new(r.X + half + gap, r.Y, half, height), [Text.Of("Any state"), .. Stands.Select(NameOf), .. shelf],
+            _shelf ? Stands.Length + 1 : _stand is { } stand ? Array.IndexOf(Stands, stand) + 1 : 0, pick =>
+            {
+                _shelf = pick > Stands.Length;
+                _stand = pick == 0 || _shelf ? null : Stands[pick - 1];
+            }, Text.Of("Show machines in one state, or the resources you removed"));
         Pick(20, new(r.X, r.Y + height + gap, r.Width, height), [Text.Of("Sort by type"), Text.Of("Sort by name"), Text.Of("Sort by state")],
             (int)_sort, pick => _sort = (Sort)pick, Text.Of("Order within each base"));
     }
@@ -537,15 +550,29 @@ sealed class ProductionTab
 
     #region Lines
 
+    /// <summary>
+    /// Draws the button that takes a resource of the land out of the lists, or puts it back.
+    /// </summary>
+    static void DrawRemove(KitCanvas canvas, PlayerInterface player, NodeView node, UiRect r)
+    {
+        string tooltip = node.Removed ? Text.Of("Puts it back among your machines")
+            : Text.Of("Takes this resource out of your machines and bases, and ends the jobs there. To get it back, choose Removed\n"
+                + "in the list of states, or give someone a job there");
+        if (canvas.ForgedButton(KitMotion.Id(Scope + 32), r, node.Removed ? Text.Of("Restore") : Text.Of("Remove"), fontSize: 11f, uppercase: false, tooltip: tooltip))
+            player.Say(new SetRemoved(node.Site, !node.Removed) { Tick = player.Session.CommandTick });
+    }
+
     void DrawLines(KitCanvas canvas, PlayerInterface player, MachineSnapshot machine, IReadOnlyList<CraftOptionView> options, UiRect r, float s)
     {
-        float head = 18f * s, buttons = machine.Craft is null ? 0 : 172f * s;
+        var node = player.Session.CurrentSnapshot.Extra<WorkersView>()?.NodeAt(machine.Site);
+        float head = 18f * s, buttons = machine.Craft is not null ? 172f * s : node is not null ? 78f * s : 0;
         MeitouPanelHelpers.DrawSectionHeader(canvas, Text.Of("Production: {1}", player.Production.StationName(machine)),
             new(r.X, r.Y, r.Width - buttons - 78f * s, head), s);
         bool near = CanShow(player, machine.Site);
         if (canvas.ForgedButton(KitMotion.Id(Scope + 27), new(r.X + r.Width - buttons - 70f * s, r.Y - 2f * s, 70f * s, 21f * s), Text.Of("Show"), disabled: !near,
             fontSize: 11f, uppercase: false, tooltip: near ? Text.Of("Moves the camera to the machine. A double click in the list does too")
                 : Text.Of("Too far from your characters for the camera"))) Show(player, machine.Site);
+        if (node is not null) DrawRemove(canvas, player, node, new(r.X + r.Width - 70f * s, r.Y - 2f * s, 70f * s, 21f * s));
 
         var well = new UiRect(r.X, r.Y + head + 5f * s, r.Width, r.Height - head - 5f * s);
         MeitouPanelHelpers.DrawWarmWell(canvas, well, 4f);

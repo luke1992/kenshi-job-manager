@@ -15,6 +15,8 @@ A code mod for [MeitouClient](https://github.com/VlcekM/MeitouClient) (not for t
   Priorities page.
 - **Several bases**: each outpost, and your houses in each town, is a base of its own. Choose one at the top of the window, or all. Machines, sets,
   missing materials and what is kept in stock go by base.
+- **Resources of the land**: a rock your characters once mined stays yours and counts as a machine, or even a base. **Remove** takes it out of the
+  lists of all my mods, and nobody works it by priority. Choose *Removed* in the list of states to restore it, or give someone a job there.
 - **A base for everyone**: each squad belongs to a base, at first the nearest, and a character can have another of its own. By priority they work, haul
   and store there alone. Choose *any base* to have them work wherever they are. Set it on the Priorities page, or for one character on the Crew page.
 - **Missing materials**: tick *Make missing materials too* on the Machines page, and what a recipe lacks is made as well, at the benches and machines
