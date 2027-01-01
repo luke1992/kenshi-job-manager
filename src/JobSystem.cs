@@ -119,6 +119,11 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     public HaulClaims Claims { get; } = new();
 
     /// <summary>
+    /// Whether work is to be found for the character by its priorities: not while it is under way with a caravan. Any thread.
+    /// </summary>
+    public static bool Works(World world, CharacterCold cold, Worker worker) => worker.Prioritised && world.SystemOf<ICrews>()?.Travels(cold) != true;
+
+    /// <summary>
     /// Whether the character has work by priority. A pure read.
     /// </summary>
     public bool WorksByPriority(CharacterCold cold) => _workers.TryGetValue(cold.LastingId.Value, out var worker) && worker.Prioritised;
@@ -632,7 +637,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             fallback = new(world, _stock, Sent(world), Claims, WouldFit, (machine, kind) => AbleAt(world, machine, kind));
             var before = worker.Doing;
             var kinds = KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold))));
-            worker.Resting = worker.Prioritised && !kinds[(int)WorkKind.Medic].Paused && BedRest.Wanted(world, slot, cold, worker);
+            worker.Resting = Works(world, cold, worker) && !kinds[(int)WorkKind.Medic].Paused && BedRest.Wanted(world, slot, cold, worker);
             fallback.Look(slot, cold, worker, kinds);
             if (worker.Resting) BedRest.Send(world, slot, cold);
             worker.Doing = ReservedJob.IndexIn(cold) is >= 0 and var at ? Saved(world, cold.Jobs[at]) : null;
@@ -654,7 +659,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// </summary>
     CharacterCold[] Haulers(World world) =>
         [.. _workers.Where(w => w.Value is { Prioritised: true, Resting: false }).OrderBy(w => w.Key).Select(w => world.LastingIds.Find(new(w.Key)))
-            .Select(id => !id.IsNone && world.Characters.TryResolveNext(id, out int slot) ? world.Characters.Cold(slot) : null).OfType<CharacterCold>()];
+            .Select(id => !id.IsNone && world.Characters.TryResolveNext(id, out int slot) ? world.Characters.Cold(slot) : null).OfType<CharacterCold>()
+            .Where(c => world.SystemOf<ICrews>()?.Travels(c) != true)];
 
     /// <summary>
     /// Whether the machine is to make no more of its item now.
@@ -676,6 +682,13 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
             var id = world.LastingIds.Find(new(character));
             if (id.IsNone || !world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { } cold) continue;
+
+            // One that leaves with a caravan goes nowhere else.
+            if (worker.Prioritised && !Works(world, cold, worker))
+            {
+                (worker.Trip, worker.TripLoaded) = (null, false);
+                continue;
+            }
 
             if (worker.TripLoaded)
             {

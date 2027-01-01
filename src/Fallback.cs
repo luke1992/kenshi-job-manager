@@ -76,7 +76,7 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
             return;
         }
 
-        if (!worker.Prioritised || cold.DiedTick >= 0 || OwnJobRuns(slot, cold))
+        if (!JobSystem.Works(world, cold, worker) || cold.DiedTick >= 0 || OwnJobRuns(slot, cold))
         {
             Drop(world, slot, cold);
             return;
