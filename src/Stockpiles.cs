@@ -1,4 +1,3 @@
-using ColonyWindow;
 using Meitou.Simulation;
 using Meitou.Simulation.Items;
 using Meitou.Simulation.Kidnap;
@@ -9,44 +8,14 @@ namespace JobManager;
 
 /// <summary>
 /// The resources a player marked in the Stock Overview mod as a stockpile, not to be spent. That mod keeps the marks; here is what they mean for the
-/// work. Without it nothing is marked. It is found by name while the game runs, as <see cref="LoadoutLink"/> finds the other one. Any thread.
+/// work. Without it nothing is marked. Any thread.
 /// </summary>
 sealed class Stockpiles
 {
     /// <summary>
-    /// The system of the other mod that keeps the marks, and its method that gives those of a faction by its place in the roster, in the base of a key: a set
-    /// that is replaced whole at each change, null for none. Versions of it from before there were bases have only the second, without them.
-    /// </summary>
-    const string SystemName = "StockOverview.StockSystem", MethodName = "StockpilesAt", OldMethodName = "StockpilesOf";
-
-    /// <summary>
-    /// The world last looked in with the method found there.
-    /// </summary>
-    sealed record Link(World World, Func<int, string, IReadOnlySet<string>?>? Of);
-
-    volatile Link? _link;
-
-    /// <summary>
     /// What the faction at a place in the roster has marked in the base of a key, "" for what is so in all of them; null for nothing.
     /// </summary>
-    public IReadOnlySet<string>? At(World world, int place, string at)
-    {
-        var link = _link;
-        if (link is null || !ReferenceEquals(link.World, world)) _link = link = Find(world);
-
-        return link.Of?.Invoke(place, at);
-    }
-
-    static Link Find(World world)
-    {
-        object? system = world._systems.Find(system => system.GetType().FullName == SystemName);
-
-        var type = system?.GetType();
-        if (type?.GetMethod(MethodName, [typeof(int), typeof(string)]) is { } found) return new(world, found.CreateDelegate<Func<int, string, IReadOnlySet<string>?>>(system));
-
-        var old = type?.GetMethod(OldMethodName, [typeof(int)])?.CreateDelegate<Func<int, IReadOnlySet<string>?>>(system);
-        return new(world, old is null ? null : (place, _) => old(place));
-    }
+    public IReadOnlySet<string>? At(World world, int place, string at) => world.SystemOf<IStockpiles>()?.StockpilesAt(place, at);
 
     /// <summary>
     /// What a player faction, by its index among all factions, has marked in the base of a key; null for nothing, or no such faction.

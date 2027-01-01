@@ -1,6 +1,5 @@
 using System.Numerics;
 using System.Text;
-using ColonyWindow;
 using Meitou.Modding;
 using Meitou.Simulation;
 using Meitou.Simulation.Ai;
@@ -13,7 +12,7 @@ namespace JobManager;
 /// passed over stays in its place in the list; the character takes the next one that can run. Changed in the serial phases only.
 /// </summary>
 sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter, IProductionHold, Meitou.Simulation.Items.IStorageFilter,
-    ISnapshotSource, IModSaveData, IStateHashed
+    ISnapshotSource, IModSaveData, IStateHashed, IWorkforce
 {
     /// <summary>
     /// The version of the save data's layout.
@@ -95,11 +94,6 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     StockCheck? _stock;
 
     /// <summary>
-    /// The loadouts of the Loadout Manager mod, for the gear that stays with its character.
-    /// </summary>
-    readonly LoadoutLink _loadouts = new();
-
-    /// <summary>
     /// The resources that are not to be spent. The Stock Overview mod offers to mark them when it finds this property.
     /// </summary>
     public Stockpiles Stockpiles { get; } = new();
@@ -115,7 +109,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     readonly RemovedNodes _removed = new();
 
     /// <summary>
-    /// Their sites, another set when any changed. The other mods ask it by its name.
+    /// Their sites, another set when any changed.
     /// </summary>
     public IReadOnlySet<string> RemovedSites => _removed.Sites;
 
@@ -135,7 +129,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     internal Worker? WorkerOf(CharacterCold cold) => _workers.GetValueOrDefault(cold.LastingId.Value);
 
     /// <summary>
-    /// The key of the base a character works in; "" for any place. A pure read, any thread. The other mods ask it by its name.
+    /// The key of the base a character works in; "" for any place. A pure read, any thread.
     /// </summary>
     public string HomeOf(World world, CharacterCold cold) => WorkerOf(cold)?.Home ?? "";
 
@@ -691,7 +685,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
             var hauling = KindsOf(Math.Max(0, RosterPlace(world, world.Players.OfCharacter(cold))))[(int)WorkKind.Hauling];
             if (turn) new WayHome(world).Look(slot, cold, worker);
-            putAway ??= new(world, _loadouts);
+            putAway ??= new(world);
             if (worker.Trip is not null) putAway.Step(slot, cold, worker, hauling.Reach);
             else if (!hauling.Paused) putAway.Start(slot, cold, worker, hauling.Reach);
         }
@@ -710,23 +704,13 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     }
 
     /// <summary>
-    /// Whether a bench of the player faction at <paramref name="place"/> in the roster can make an item. The Trade Post mod asks it by its name.
-    /// </summary>
-    public bool CanMake(World world, int place, string item) => CanMakeAt(world, place, "", item);
-
-    /// <summary>
-    /// The same for the benches in the base of a key, "" for all.
+    /// Whether a bench of the player faction at <paramref name="place"/> in the roster can make an item in the base of a key, "" for all.
     /// </summary>
     public bool CanMakeAt(World world, int place, string at, string item) => OffersFor(world, place, at, item).Any();
 
     /// <summary>
-    /// Adds a line for <paramref name="count"/> of an item to the bench with the shortest queue that can make it; false when none can. The Trade Post mod
-    /// calls it by its name.
-    /// </summary>
-    public bool Request(World world, int place, string item, int count) => RequestAt(world, place, "", item, count);
-
-    /// <summary>
-    /// The same for the benches in the base of a key, "" for all.
+    /// Adds a line for <paramref name="count"/> of an item to the bench with the shortest queue that can make it in the base of a key, "" for all; false
+    /// when none can.
     /// </summary>
     public bool RequestAt(World world, int place, string at, string item, int count)
     {

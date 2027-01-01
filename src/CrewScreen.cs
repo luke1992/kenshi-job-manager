@@ -106,7 +106,7 @@ sealed class CrewScreen
     /// The base one that is too far away belongs to, in words; empty while there is but one.
     /// </summary>
     static string HomeIn(WorldSnapshot snapshot, CharacterSnapshot who) =>
-        snapshot.Extra<ColonyWindow.BasesView>() is { } bases && bases.For(who.Faction).Take(2).Count() > 1
+        snapshot.Extra<BasesView>() is { } bases && bases.For(who.Faction).Take(2).Count() > 1
             && snapshot.Extra<WorkersView>()?.Of(who.Id)?.Home is { Length: > 0 } home && bases.Find(who.Faction, home) is { } at ? Text.Of(", its base is {1}", at.Name) : "";
 
     /// <summary>

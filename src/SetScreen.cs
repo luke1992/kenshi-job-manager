@@ -42,7 +42,7 @@ sealed class SetScreen(ModContext context, Action<string> showMachine)
     /// The viewer's sets in the base shown, or those for whatever base can while all are shown; null without the mod they come from.
     /// </summary>
     public static SetView[]? SetsOf(PlayerInterface player) =>
-        player.Session.CurrentSnapshot.Extra<WorkersView>()?.Sets?.Where(s => s.Faction == player.Viewer.Faction && s.Base == ColonyWindow.Colony.Base).ToArray();
+        player.Session.CurrentSnapshot.Extra<WorkersView>()?.Sets?.Where(s => s.Faction == player.Viewer.Faction && s.Base == Colony.Base).ToArray();
 
     /// <summary>
     /// Draws the screen.
@@ -50,9 +50,9 @@ sealed class SetScreen(ModContext context, Action<string> showMachine)
     public void Draw(KitCanvas canvas, PlayerInterface player, SetView[] sets, UiRect r, float s)
     {
         float head = 22f * s;
-        string shown = ColonyWindow.Colony.Base;
+        string shown = Colony.Base;
         int others = player.Session.CurrentSnapshot.Extra<WorkersView>()?.Sets?.Count(o => o.Faction == player.Viewer.Faction && o.Base != shown && o.Mode != EditSet.Off) ?? 0;
-        string about = ColonyWindow.Colony.All(player).Count < 2 ? Text.Of("Whole loadouts to make. Each piece gets a line in the queue of a bench that can make it")
+        string about = Colony.All(player).Count < 2 ? Text.Of("Whole loadouts to make. Each piece gets a line in the queue of a bench that can make it")
             : shown.Length == 0 ? Text.Of("Whole loadouts to make, each piece in whatever base can. Choose a base above to have all of it made there")
             : Text.Of("Whole loadouts to make in this base");
         if (others > 0) about = Text.Of(shown.Length == 0 ? "{1}. {2} more are made in single bases" : "{1}. {2} more are made elsewhere or in all bases", about, others);

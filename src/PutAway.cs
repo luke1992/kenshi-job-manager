@@ -32,7 +32,7 @@ sealed class Trip
 /// Sends the characters who work by priority to the storages with goods and gear in their pack that they do not need. The game does that only for one
 /// with no work at all, and never with gear. The walk is a move order of the game's, so any other order calls it off. Serial phases only.
 /// </summary>
-sealed class PutAway(World world, LoadoutLink loadouts)
+sealed class PutAway(World world)
 {
     /// <summary>
     /// How long, in ticks, until one who stays at the same work goes again (three hours of game time), until a pack with nothing to put away is looked
@@ -245,7 +245,7 @@ sealed class PutAway(World world, LoadoutLink loadouts)
         Machine[]? work = null;
         foreach (var item in cold.Inventory!.Items.Concat(cold.Inventory.Backpack?.Contents?.Items ?? []))
         {
-            if (!ProductionSystem.InGrid(item) || item.Contents is { Items.Count: > 0 } || loadouts.Wants(world, cold, item)) continue;
+            if (!ProductionSystem.InGrid(item) || item.Contents is { Items.Count: > 0 } || world.SystemOf<ILoadouts>()?.Wants(world, cold, item) == true) continue;
 
             if (item.Type == FcsRecordType.Item)
             {

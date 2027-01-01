@@ -1,5 +1,4 @@
 using System.Numerics;
-using ColonyWindow;
 using Meitou.Simulation;
 using Meitou.Simulation.Items;
 using Meitou.Simulation.Population;

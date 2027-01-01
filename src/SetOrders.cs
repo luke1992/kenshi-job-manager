@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using ColonyWindow;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Simulation;
 using Meitou.Simulation.Player;
@@ -84,8 +83,6 @@ sealed class SetOrders
 
     readonly SortedDictionary<Key, Order> _orders = [];
 
-    readonly LoadoutLink _loadouts = new();
-
     /// <summary>
     /// The sets as the last look found them, for the windows; null without the mod they come from.
     /// </summary>
@@ -103,7 +100,7 @@ sealed class SetOrders
     /// </summary>
     public void Change(World world, BenchLines benches, int place, EditSet command)
     {
-        if (_loadouts.Of(world, place)?.Any(s => s.Id == command.Set) != true) return;
+        if (world.SystemOf<ILoadouts>()?.SetsOf(place)?.Any(s => s.Id == command.Set) != true) return;
         if (command.Base.Length > 0 && Bases.Of(world).Find(world.Players.Factions[place].Index, command.Base) is null) return;
 
         var key = new Key(place, command.Set, command.Base);
@@ -163,13 +160,13 @@ sealed class SetOrders
     public void Look(World world, BenchLines benches, Func<int, Machine, ulong, ulong> bestAt)
     {
         View = null;
-        if (world.SystemOf<ProductionSystem>() is not { } production || _loadouts.Of(world, 0) is null) return;
+        if (world.SystemOf<ProductionSystem>() is not { } production || world.SystemOf<ILoadouts>()?.SetsOf(0) is null) return;
 
         var views = new List<SetView>();
         for (int place = 0; place < world.Players.Factions.Count; place++)
         {
             var faction = world.Players.Factions[place];
-            var sets = _loadouts.Of(world, place)!;
+            var sets = world.SystemOf<ILoadouts>()?.SetsOf(place)!;
             string[] bases = BasesOf(world, faction);
             Fold(world, benches, place, bases);
             foreach (var key in _orders.Keys.Where(k => k.Place == place && (sets.All(s => s.Id != k.Set) || !bases.Contains(k.Base))).ToArray())

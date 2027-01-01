@@ -1,5 +1,4 @@
 using System.Numerics;
-using ColonyWindow;
 using HarmonyLib;
 using Meitou.Data.Gameplay.Bodies;
 using Meitou.Data.Ui;
@@ -180,7 +179,7 @@ sealed class ProductionTab
     {
         _alerts = new(_colony, CrewScreen.Warnings);
         _alerts.Register(context);
-        _colony.Start(_alerts.Look);
+        Colony.Start(_alerts.Look);
         _colony.AddPanel(WindowId, (canvas, player, _, r) =>
         {
             float pad = 10f * canvas.Scale;

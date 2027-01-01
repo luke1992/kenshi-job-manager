@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using ColonyWindow;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Simulation;
 using Meitou.Simulation.Construction;

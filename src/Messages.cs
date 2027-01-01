@@ -317,7 +317,7 @@ public sealed record WorkersView(IReadOnlyList<WorkerView> Workers, IReadOnlyLis
     /// <summary>
     /// Whether a character is one of those the pages show: of the base chosen, or of no one base.
     /// </summary>
-    public static bool Shows(WorkersView? view, CharacterId character) => view?.Of(character)?.Home is not { Length: > 0 } home || ColonyWindow.Colony.Shows(home);
+    public static bool Shows(WorkersView? view, CharacterId character) => view?.Of(character)?.Home is not { Length: > 0 } home || Colony.Shows(home);
 
     /// <summary>
     /// Whether the machine at <paramref name="site"/> goes without <paramref name="item"/> because it is a stockpile.

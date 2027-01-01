@@ -1,4 +1,3 @@
-using ColonyWindow;
 using Meitou.Data.Ui;
 using Meitou.Game;
 using Meitou.Game.Ui.Kit;
