@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using ColonyWindow;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Simulation;
 using Meitou.Simulation.Construction;
@@ -9,7 +10,7 @@ using Meitou.Simulation.Production;
 namespace JobManager;
 
 /// <summary>
-/// Makes the materials the benches lack, when a faction wants that: a line for the material goes to a bench of the outpost that can make it, and for what
+/// Makes the materials the benches lack, when a faction wants that: a line for the material goes to a bench of the base that can make it, and for what
 /// that one lacks in turn. A line stays while what it is for is still to be made. A machine that makes one thing, held because there is enough of it, is
 /// let go on until there is enough for the benches too. Serial phases only.
 /// </summary>
@@ -31,9 +32,12 @@ sealed class Chains
     sealed record Wish(string Site, string Item, int Pieces, IReadOnlyList<CraftInput> Inputs, Func<string, float>? Has);
 
     /// <summary>
-    /// The factions that want it, by their place in the roster.
+    /// The factions that want it, by their place in the roster, with the keys of the bases, "" for all.
     /// </summary>
-    readonly SortedSet<int> _on = [];
+    readonly SortedSet<(int Place, string Base)> _on = new(Comparer<(int Place, string Base)>.Create((a, b) =>
+        a.Place != b.Place ? a.Place.CompareTo(b.Place) : string.CompareOrdinal(a.Base, b.Base)));
+
+    bool IsOn(int place, string at) => _on.Contains((place, "")) || _on.Contains((place, at));
 
     List<Link> _links = [];
 
@@ -48,20 +52,26 @@ sealed class Chains
     public bool Owns(Guid line) => _links.Exists(l => l.Line == line);
 
     /// <summary>
-    /// Turns the chains of a faction on or off; off, its lines go.
+    /// Turns the chains of a faction in a base, "" for all, on or off; off, its lines go.
     /// </summary>
-    public void Switch(World world, BenchLines benches, int place, bool on)
+    public void Switch(World world, BenchLines benches, int place, string at, bool on)
     {
-        if (on) _on.Add(place);
-        else if (_on.Remove(place)) Keep(world, benches, place, []);
+        if (at.Length == 0) _on.RemoveWhere(o => o.Place == place);
+        else if (!on && _on.Remove((place, "")))
+            foreach (var other in Bases.Of(world).For(world.Players.Factions[place].Index)) _on.Add((place, other.Key));
+
+        if (on) _on.Add((place, at));
+        else _on.Remove((place, at));
+        Keep(world, benches, place, [.. _links.Where(l => l.Place == place && IsOn(place, Bases.KeyOf(world, l.Site))).Select(l => l.Line)]);
     }
 
     public IReadOnlyList<ChainView> View() => [.. _links.Select(l => new ChainView(l.Line, l.ForSite, l.ForItem))];
 
     /// <summary>
-    /// The factions that want chains, as the game counts factions.
+    /// The factions that want chains, as the game counts factions, and where.
     /// </summary>
-    public IReadOnlyList<int> Factions(World world) => [.. _on.Where(p => p < world.Players.Factions.Count).Select(p => world.Players.Factions[p].Index)];
+    public IReadOnlyList<ChainingView> Chaining(World world) =>
+        [.. _on.Where(o => o.Place < world.Players.Factions.Count).Select(o => new ChainingView(world.Players.Factions[o.Place].Index, o.Base))];
 
     #region The regular look
 
@@ -71,24 +81,33 @@ sealed class Chains
     public void Look(World world, BenchLines benches, StockCheck stock, Stockpiles stockpiles, Func<PlayerFaction, ILookup<string, SetOrders.Offer>> offers)
     {
         var least = new Dictionary<string, int>();
-        foreach (int place in _on.Where(p => p < world.Players.Factions.Count))
+        foreach (var one in _on.Where(o => o.Base.Length > 0 && o.Place < world.Players.Factions.Count).ToArray())
+        {
+            // With one base left the window has no choice of bases: it goes on for all.
+            if (Bases.Of(world).Only(world.Players.Factions[one.Place].Index)?.Key != one.Base) continue;
+
+            _on.Remove(one);
+            _on.Add((one.Place, ""));
+        }
+
+        foreach (int place in _on.Select(o => o.Place).Distinct().Where(p => p < world.Players.Factions.Count).ToArray())
         {
             var faction = world.Players.Factions[place];
             var makers = world.Machines.All.Where(m => m is { Craft: null, Output: not null, Data.IsStorage: false } && world.Buildings.Find(m.Site) is { Complete: true } s && s.Owner == faction.Index)
                 .ToLookup(m => m.Output!.Recipe.Item, StringComparer.Ordinal);
-            Look(world, benches, stock, stockpiles.Of(world, faction.Index), place, faction, offers(faction), makers, least);
+            Look(world, benches, stock, at => stockpiles.At(world, place, at), place, faction, offers(faction), makers, least);
         }
 
         Least = least;
     }
 
-    void Look(World world, BenchLines benches, StockCheck stock, IReadOnlySet<string>? kept, int place, PlayerFaction faction, ILookup<string, SetOrders.Offer> offers,
+    void Look(World world, BenchLines benches, StockCheck stock, Func<string, IReadOnlySet<string>?> kept, int place, PlayerFaction faction, ILookup<string, SetOrders.Offer> offers,
         ILookup<string, Machine> makers, Dictionary<string, int> least)
     {
         var wanted = benches.Wanted(world).Where(w => world.Buildings.Find(w.Site)?.Owner == faction.Index).ToList();
         var own = wanted.Where(w => _links.Exists(l => l.Line == w.Line)).ToDictionary(w => w.Line);
         List<Wish> wishes = [.. wanted.Where(w => !own.ContainsKey(w.Line)).Select(w => WishOf(world, stock, w))];
-        var needs = new Dictionary<(int Town, string Item), (float Units, Wish For)>();
+        var needs = new Dictionary<(string Town, string Item), (float Units, Wish For)>();
         var held = new HashSet<Guid>();
 
         for (int depth = 0; depth < Deepest && wishes.Count > 0; depth++)
@@ -97,7 +116,7 @@ sealed class Chains
             foreach (var wish in wishes)
                 foreach (var input in wish.Inputs)
                 {
-                    if (input.PerItem <= 0 || kept?.Contains(input.Item) == true || TownOf(world, wish.Site) is not { } town) continue;
+                    if (input.PerItem <= 0 || TownOf(world, wish.Site) is not { } town || !IsOn(place, town) || kept(town)?.Contains(input.Item) == true) continue;
 
                     bool lacks = wish.Has is null || wish.Has(input.Item) + BenchLines.Trifle < input.PerItem;
                     bool known = needs.TryGetValue((town, input.Item), out var need);
@@ -114,7 +133,7 @@ sealed class Chains
             wishes = next;
         }
 
-        foreach (var ((town, item), (units, wish)) in needs.OrderBy(n => n.Key.Town).ThenBy(n => n.Key.Item, StringComparer.Ordinal))
+        foreach (var ((town, item), (units, wish)) in needs.OrderBy(n => n.Key.Town, StringComparer.Ordinal).ThenBy(n => n.Key.Item, StringComparer.Ordinal))
         {
             int target = Math.Clamp((int)MathF.Ceiling(units), 1, MostUnits);
             foreach (var maker in makers[item].Where(m => TownOf(world, m.Site) == town)) least[maker.Site] = target;
@@ -129,12 +148,15 @@ sealed class Chains
 
     static CraftInput[] InputsOf(Machine maker) => [.. maker.Data.Inputs.Where(i => i.Rate > 0).Select(i => new CraftInput(i.Item, i.Rate))];
 
-    static int? TownOf(World world, string site) => world.Buildings.Find(site) is { } building ? TownLookup.MemberKey(world.Buildings, building) : null;
+    /// <summary>
+    /// The key of the base a building is in, "" for none; null when it is gone.
+    /// </summary>
+    static string? TownOf(World world, string site) => world.Buildings.Find(site) is null ? null : Bases.KeyOf(world, site);
 
     /// <summary>
     /// Sets the line of a material, adding it at the top of the shortest queue first when there is none; null when none is needed or no bench can.
     /// </summary>
-    Guid? Settle(World world, BenchLines benches, ILookup<string, SetOrders.Offer> offers, List<BenchLines.Want> wanted, int place, int town, string item, int target, Wish wish)
+    Guid? Settle(World world, BenchLines benches, ILookup<string, SetOrders.Offer> offers, List<BenchLines.Want> wanted, int place, string town, string item, int target, Wish wish)
     {
         if (_links.Find(l => l.Place == place && l.Item == item && TownOf(world, l.Site) == town && benches.Has(world, l.Site, l.Line)) is { } link)
         {
@@ -174,7 +196,12 @@ sealed class Chains
     public void Write(BinaryWriter writer)
     {
         writer.Write(_on.Count);
-        foreach (int place in _on) writer.Write(place);
+        foreach (var (place, at) in _on)
+        {
+            writer.Write(place);
+            writer.Write(at);
+        }
+
         writer.Write(_links.Count);
         foreach (var link in _links)
         {
@@ -197,16 +224,24 @@ sealed class Chains
         Least = new Dictionary<string, int>();
     }
 
-    public void Read(BinaryReader reader)
+    /// <summary>
+    /// Reads what <see cref="Write"/> wrote, or what it wrote before there were bases: that holds for all of them.
+    /// </summary>
+    public void Read(BinaryReader reader, bool bases)
     {
         Clear();
-        _on.UnionWith(Wire.ReadList(reader, r => r.ReadInt32()));
+        _on.UnionWith(Wire.ReadList(reader, r => (r.ReadInt32(), bases ? r.ReadString() : "")));
         _links = [.. Wire.ReadList(reader, r => new Link(r.ReadInt32(), r.ReadString(), Wire.ReadGuid(r), r.ReadString(), r.ReadString(), r.ReadString()))];
     }
 
     public void Hash(ref StateHasher hasher)
     {
-        foreach (int place in _on) hasher.Add(place);
+        foreach (var (place, at) in _on)
+        {
+            hasher.Add(place);
+            foreach (char c in at) hasher.Add((int)c);
+        }
+
         foreach (var link in _links)
             foreach (byte part in link.Line.ToByteArray()) hasher.Add((int)part);
     }

@@ -1,4 +1,5 @@
 using System.Numerics;
+using ColonyWindow;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Simulation;
 using Meitou.Simulation.Construction;
@@ -70,8 +71,8 @@ sealed class HaulPlan
         {
             Machine[] own = [.. world.Machines.All.Where(m => world.Buildings.Find(m.Site) is { Complete: true } site && Fallback.Owns(world, hauler, site.Owner))];
             Machine[] stores = [.. own.Where(m => m is { Storage: not null, Closed: false } && m.Data.IsStorageBuilding)];
-            var marked = stockpiles.Of(world, hauler);
-            var wanted = own.Where(m => !m.Data.IsStorage && !held(m)).SelectMany(NeedsOf).Where(n => marked?.Contains(n.Item) != true).ToArray();
+            var wanted = own.Where(m => !m.Data.IsStorage && !held(m))
+                .SelectMany(m => stockpiles.Where(world, m.Site) is var marked ? NeedsOf(m).Where(n => marked?.Contains(n.Item) != true) : []).ToArray();
             needs.AddRange(wanted);
             foreach (var machine in own)
             {
@@ -80,7 +81,7 @@ sealed class HaulPlan
                 int count = pieces.Values.Sum();
                 long since = _waiting.TryGetValue(machine.Site, out var before) && count >= before.Count ? before.Since : world.Tick;
                 waiting[machine.Site] = (count, since);
-                bool ready = count >= Enough || Full(machine) || world.Tick - since >= Wait(machine, pieces, wanted, stores);
+                bool ready = count >= Enough || Full(machine) || world.Tick - since >= Wait(world, machine, pieces, wanted, stores);
                 loads[machine.Site] = new(machine, StoresFor(world, hauler, machine, pieces.Keys, stores, items), count, ready);
             }
         }
@@ -108,12 +109,13 @@ sealed class HaulPlan
     /// <summary>
     /// How long the pieces in a machine wait for more: not at all when a bench stands still for one and no storage near it has any.
     /// </summary>
-    static int Wait(Machine machine, Dictionary<string, int> pieces, Need[] needs, Machine[] stores)
+    static int Wait(World world, Machine machine, Dictionary<string, int> pieces, Need[] needs, Machine[] stores)
     {
         int wait = LongestWait;
         foreach (var need in needs)
         {
             if (!need.Empty || !pieces.ContainsKey(need.Item) || !ProductionSystem.InSourceRange(machine.Position, need.Machine.Position)) continue;
+            if (!Bases.Same(world, machine.Site, need.Machine.Site)) continue;
             if (stores.Any(s => ProductionSystem.InSourceRange(s.Position, need.Machine.Position) && ProductionSystem.StorageHolds(s.Storage!, need.Item))) continue;
             if (need.Machine.Craft is not null) return 0;
 
@@ -124,7 +126,7 @@ sealed class HaulPlan
     }
 
     /// <summary>
-    /// The storage each item in a machine belongs in: of those with room, the one of the highest priority, then the nearest to the machine.
+    /// The storage each item in a machine belongs in: of those of its base with room, the one of the highest priority, then the nearest to the machine.
     /// </summary>
     static Dictionary<string, string> StoresFor(World world, CharacterCold hauler, Machine machine, IEnumerable<string> records, Machine[] stores,
         ItemFactory? items)
@@ -135,7 +137,7 @@ sealed class HaulPlan
         {
             if (items?.Create(record, 1) is not { } unit) continue;
 
-            near ??= [.. stores.Where(s => ProductionSystem.InFinderRange(s.Position, machine.Position))
+            near ??= [.. stores.Where(s => ProductionSystem.InFinderRange(s.Position, machine.Position) && Bases.Same(world, s.Site, machine.Site))
                 .OrderBy(s => Vector3.DistanceSquared(s.Position, machine.Position)).ThenBy(s => s.Site, StringComparer.Ordinal)];
             if (PutAway.BestFor(world, hauler, near, unit) is { } store) found[record] = store.Site;
         }

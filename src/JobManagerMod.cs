@@ -11,9 +11,12 @@ public sealed class JobManagerMod : IMod
     /// <inheritdoc/>
     public void Initialize(ModContext context)
     {
+        context.AddSystem("bases", _ => new ColonyWindow.BasesSystem(), SystemAnchor.End);
+        context.RegisterSnapshotExtra("bases", new ColonyWindow.BasesViewCodec());
         context.AddSystem("jobs", _ => new JobSystem(), SystemAnchor.End);
         context.AddSystem("crew", _ => new CrewSystem(), SystemAnchor.End);
         context.RegisterCommand("set-jobs", new SetJobsCodec(), (world, command) => Seats.May(world, command, command.Character));
+        context.RegisterCommand("set-home", new SetHomeCodec(), (world, command) => Seats.May(world, command, command.Character));
         context.RegisterCommand("set-priority", new SetPriorityCodec(), (world, command) => Seats.May(world, command, command.Character));
         context.RegisterCommand("set-kind", new SetKindCodec(), (world, command) => world.Players.SeatOf(command) is not null);
         context.RegisterCommand("set-up-all", new SetUpAllCodec(), (world, command) => world.Players.SeatOf(command) is not null);

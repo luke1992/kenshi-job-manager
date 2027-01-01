@@ -185,14 +185,16 @@ sealed class PutAway(World world, LoadoutLink loadouts)
     static float Far(Machine store, Vector3 from) => Vector3.DistanceSquared(store.Position, from);
 
     /// <summary>
-    /// The storages the character may use in the game's job range, the nearest first.
+    /// The storages of its base the character may use in the game's job range, the nearest first.
     /// </summary>
     Machine[] Stores(CharacterCold cold, Vector3 from, int reach)
     {
         float range = reach > 0 ? Math.Min(ProductionSystem.JobRangeSq, (float)reach * reach) : ProductionSystem.JobRangeSq;
 
+        var worker = world.SystemOf<JobSystem>()?.WorkerOf(cold);
+
         return [.. world.Machines.All.Where(m => m is { Storage: not null, Closed: false } && m.Data.IsStorageBuilding && Far(m, from) < range
-                && world.Buildings.Find(m.Site) is { Complete: true } site && Fallback.Owns(world, cold, site.Owner))
+                && world.Buildings.Find(m.Site) is { Complete: true } site && Fallback.Owns(world, cold, site.Owner) && Homes.Includes(world, worker, m.Site))
             .OrderBy(m => Far(m, from)).ThenBy(m => m.Site, StringComparer.Ordinal)];
     }
 

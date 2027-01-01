@@ -10,7 +10,7 @@ namespace JobManager;
 
 /// <summary>
 /// Finds work by priority for a character whose own jobs leave it free: the first kind of work, by priority and then in the order of
-/// <see cref="WorkKinds.Order"/>, that has something to do now, at the station whose skill the character is best at, then the building with the fewest
+/// <see cref="WorkKinds.Order"/>, that has something to do now in its base (<see cref="Homes"/>), at the station whose skill the character is best at, then the building with the fewest
 /// workers sent, then the fewest who could work there, then the nearest. Serial phases only.
 /// </summary>
 sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string, int> sent, HaulClaims claims, Func<Machine, CharacterCold, bool> wouldFit,
@@ -86,7 +86,7 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
         if (at >= 0 && Carries(world, slot, cold, at)) return;
 
         var now = at >= 0 ? WorkKinds.Of(world, cold.Jobs[at]) : null;
-        bool runs = now is { } kind && Open(worker, kind) && worker.Priorities[(int)kind] > 0 && Allowed(cold.Jobs[at], kinds[(int)kind]) && !Trained(cold, cold.Jobs[at].Site) && HeldRuns(slot, cold, at);
+        bool runs = now is { } kind && Open(worker, kind) && worker.Priorities[(int)kind] > 0 && Homes.Includes(world, worker, cold.Jobs[at].Site ?? "") && Allowed(cold.Jobs[at], kinds[(int)kind]) && !Trained(cold, cold.Jobs[at].Site) && HeldRuns(slot, cold, at);
         bool settled = runs && !Urgent(now!.Value) && (world.Tick < worker.SettledUntil || Fetches(slot, cold, at));
         foreach (var group in Ranked(worker))
         {
@@ -247,7 +247,7 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
     {
         if (stays && here is null) return null;
 
-        foreach (var candidate in group.SelectMany(kind => Candidates(slot, cold, kind)).OrderByDescending(c => c.Level).ThenBy(c => c.Sent).ThenBy(c => c.Able)
+        foreach (var candidate in group.SelectMany(kind => Candidates(slot, cold, worker, kind)).OrderByDescending(c => c.Level).ThenBy(c => c.Sent).ThenBy(c => c.Able)
             .ThenBy(c => c.Way).ThenBy(c => c.Job.Site, StringComparer.Ordinal).ThenBy(c => (int)c.Job.Type))
         {
             if (here is { } post && !candidate.Beats(post)) continue;
@@ -279,13 +279,13 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
         var now = job is null ? null : WorkKinds.Of(world, job);
 
         return [.. WorkKinds.Order.Where(k => worker.Priorities[(int)k] > 0).OrderBy(k => worker.Priorities[(int)k])
-            .Select(k => k == now ? new WorkView(k, WorkState.Ready, job!.Site ?? "", default) : Standing(slot, cold, k, kinds[(int)k], held))];
+            .Select(k => k == now ? new WorkView(k, WorkState.Ready, job!.Site ?? "", default) : Standing(slot, cold, worker, k, kinds[(int)k], held))];
     }
 
     /// <summary>
     /// The first job of <paramref name="kind"/> the character could start, best first as they are picked, or the cause closest to one.
     /// </summary>
-    WorkView Standing(int slot, CharacterCold cold, WorkKind kind, JobRule rule, Func<Machine, bool> held)
+    WorkView Standing(int slot, CharacterCold cold, Worker worker, WorkKind kind, JobRule rule, Func<Machine, bool> held)
     {
         var worst = new WorkView(kind, WorkKinds.Untargeted(kind).Count > 0 ? WorkState.Nothing : WorkState.NoStation, "", default);
         foreach (var type in WorkKinds.Untargeted(kind))
@@ -293,7 +293,7 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
 
         var from = world.Characters.Next[slot].Position;
         var stations = world.Machines.All.Where(m => WorkKinds.JobsAt(m.Data, kind).Length > 0)
-            .Select(m => (Machine: m, Site: world.Buildings.Find(m.Site)!)).Where(m => m.Site is { Complete: true } && Owns(world, cold, m.Site.Owner))
+            .Select(m => (Machine: m, Site: world.Buildings.Find(m.Site)!)).Where(m => m.Site is { Complete: true } && Owns(world, cold, m.Site.Owner) && Homes.Includes(world, worker, m.Machine.Site))
             .Select(m => (m.Machine, Level: LevelAt(cold, m.Machine), Far: Vector3.DistanceSquared(m.Site.Position, from)));
         foreach (var (machine, _, far) in stations.OrderByDescending(m => m.Level).ThenBy(m => m.Far))
         {
@@ -337,7 +337,7 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
 
     #endregion
 
-    IEnumerable<Candidate> Candidates(int slot, CharacterCold cold, WorkKind kind)
+    IEnumerable<Candidate> Candidates(int slot, CharacterCold cold, Worker worker, WorkKind kind)
     {
         foreach (var type in WorkKinds.Untargeted(kind)) yield return new(PermaJob.Untargeted(type), kind, 0, 0, 0, 0, 0);
 
@@ -346,7 +346,7 @@ sealed class Fallback(World world, StockCheck stock, IReadOnlyDictionary<string,
         {
             var types = WorkKinds.JobsAt(machine.Data, kind);
             if (types.Length == 0) continue;
-            if (world.Buildings.Find(machine.Site) is not { Complete: true } site || !Owns(world, cold, site.Owner)) continue;
+            if (world.Buildings.Find(machine.Site) is not { Complete: true } site || !Owns(world, cold, site.Owner) || !Homes.Includes(world, worker, machine.Site)) continue;
 
             float distance = Vector3.DistanceSquared(site.Position, from);
             if (distance >= ProductionSystem.JobRangeSq) continue;

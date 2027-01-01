@@ -77,7 +77,8 @@ sealed class CrewScreen
     public void Draw(KitCanvas canvas, PlayerInterface player, UiRect r, float s)
     {
         var snapshot = player.Session.CurrentSnapshot;
-        var all = snapshot.Characters.Where(c => c is { IsPlayer: true, Animal: false } && c.Faction == player.Viewer.Faction).ToArray();
+        var view = snapshot.Extra<WorkersView>();
+        var all = snapshot.Characters.Where(c => c is { IsPlayer: true, Animal: false } && c.Faction == player.Viewer.Faction && WorkersView.Shows(view, c.Id)).ToArray();
         var lines = all.ToDictionary(c => c.Id, c => LineOf(snapshot, c));
 
         float head = 26f * s, gap = 8f * s, side = MathF.Round(r.Width * 0.29f);
@@ -96,10 +97,17 @@ sealed class CrewScreen
         var member = snapshot.Extra<CrewView>()?.Of(who.Id);
         var (stand, now) = StandOf(snapshot, who, member);
         var next = NextOf(snapshot, who, member, stand == Stand.Idle);
-        if (member is { Stuck: not StuckOn.None and var on }) return new(who, Stand.Stuck, now, next, WhyStuck(on, now, next));
+        if (member is { Stuck: not StuckOn.None and var on }) return new(who, Stand.Stuck, now, next, WhyStuck(on, now, next) + (on == StuckOn.Far ? HomeIn(snapshot, who) : ""));
 
         return new(who, stand, now, next, stand == Stand.Idle ? WhyIdle(who, member, next) : null);
     }
+
+    /// <summary>
+    /// The base one that is too far away belongs to, in words; empty while there is but one.
+    /// </summary>
+    static string HomeIn(WorldSnapshot snapshot, CharacterSnapshot who) =>
+        snapshot.Extra<ColonyWindow.BasesView>() is { } bases && bases.For(who.Faction).Take(2).Count() > 1
+            && snapshot.Extra<WorkersView>()?.Of(who.Id)?.Home is { Length: > 0 } home && bases.Find(who.Faction, home) is { } at ? Text.Of(", its base is {1}", at.Name) : "";
 
     /// <summary>
     /// Says what a stuck character is stuck on.
@@ -381,6 +389,7 @@ sealed class CrewScreen
             y += 18f * s;
         }
 
+        if (HomeChoice.DrawOne(canvas, player, line.Who.Id, new(r.X, y + 3f * s, r.Width, 24f * s), s)) y += 30f * s;
         y += 6f * s;
         var well = r with { Y = y, Height = MathF.Max(0, r.Y + r.Height - y) };
         MeitouPanelHelpers.DrawWarmWell(canvas, well, 4f);

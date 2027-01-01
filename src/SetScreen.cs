@@ -39,10 +39,10 @@ sealed class SetScreen(ModContext context, Action<string> showMachine)
     readonly Dictionary<string, InventoryItemView?> _items = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// The viewer's sets; null without the mod they come from.
+    /// The viewer's sets in the base shown, or those for whatever base can while all are shown; null without the mod they come from.
     /// </summary>
     public static SetView[]? SetsOf(PlayerInterface player) =>
-        player.Session.CurrentSnapshot.Extra<WorkersView>()?.Sets?.Where(s => s.Faction == player.Viewer.Faction).ToArray();
+        player.Session.CurrentSnapshot.Extra<WorkersView>()?.Sets?.Where(s => s.Faction == player.Viewer.Faction && s.Base == ColonyWindow.Colony.Base).ToArray();
 
     /// <summary>
     /// Draws the screen.
@@ -50,7 +50,13 @@ sealed class SetScreen(ModContext context, Action<string> showMachine)
     public void Draw(KitCanvas canvas, PlayerInterface player, SetView[] sets, UiRect r, float s)
     {
         float head = 22f * s;
-        KitParts.DrawText(canvas, Text.Of("Whole loadouts to make. Each piece gets a line in the queue of a bench that can make it"), r with { Height = head }, 2f * s, 12f * s,
+        string shown = ColonyWindow.Colony.Base;
+        int others = player.Session.CurrentSnapshot.Extra<WorkersView>()?.Sets?.Count(o => o.Faction == player.Viewer.Faction && o.Base != shown && o.Mode != EditSet.Off) ?? 0;
+        string about = ColonyWindow.Colony.All(player).Count < 2 ? Text.Of("Whole loadouts to make. Each piece gets a line in the queue of a bench that can make it")
+            : shown.Length == 0 ? Text.Of("Whole loadouts to make, each piece in whatever base can. Choose a base above to have all of it made there")
+            : Text.Of("Whole loadouts to make in this base");
+        if (others > 0) about = Text.Of(shown.Length == 0 ? "{1}. {2} more are made in single bases" : "{1}. {2} more are made elsewhere or in all bases", about, others);
+        KitParts.DrawText(canvas, about, r with { Height = head }, 2f * s, 12f * s,
             canvas.Tokens.GreyedBright);
         var well = r with { Y = r.Y + head + 4f * s, Height = MathF.Max(0, r.Height - head - 4f * s) };
         MeitouPanelHelpers.DrawWarmWell(canvas, well, 4f);
@@ -62,7 +68,7 @@ sealed class SetScreen(ModContext context, Action<string> showMachine)
     {
         bool on = set.Mode != EditSet.Off;
         string key = set.Set.ToString();
-        void Send(SetChange change, int value, string record = "") => player.Say(new EditSet(set.Set, change, value, record) { Tick = player.Session.CommandTick });
+        void Send(SetChange change, int value, string record = "") => player.Say(new EditSet(set.Set, set.Base, change, value, record) { Tick = player.Session.CommandTick });
 
         canvas.Renderer.Rect(r, UiTokens.Rgba(38, 32, 26, 0.9f), 3f * s, on ? canvas.Tokens.BrassLight : canvas.Tokens.PlateRimSoft, 1f);
         float y = r.Y + 7f * s, h = LineHeight * s, x = r.X + 10f * s;

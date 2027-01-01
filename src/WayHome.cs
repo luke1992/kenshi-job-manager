@@ -90,18 +90,21 @@ sealed class WayHome(World world)
     }
 
     /// <summary>
-    /// The storage of the character's side nearest to <paramref name="from"/> and how far it is; null for none. A pure read, any thread.
+    /// The storage of the character's side, in its base when it has one, nearest to <paramref name="from"/> and how far it is; null for none. A pure read,
+    /// any thread.
     /// </summary>
     public static (Machine Store, float Far)? Nearest(World world, CharacterCold cold, Vector3 from)
     {
         (Machine Store, float Far)? best = null;
+        var worker = world.SystemOf<JobSystem>()?.WorkerOf(cold);
         foreach (var machine in world.Machines.All)
         {
             if (!machine.Data.IsStorageBuilding) continue;
 
             float far = Vector3.DistanceSquared(machine.Position, from);
             if (best is { } so && far >= so.Far) continue;
-            if (world.Buildings.Find(machine.Site) is { Complete: true } site && Fallback.Owns(world, cold, site.Owner)) best = (machine, far);
+            if (world.Buildings.Find(machine.Site) is { Complete: true } site && Fallback.Owns(world, cold, site.Owner)
+                && Homes.Includes(world, worker, machine.Site)) best = (machine, far);
         }
 
         return best is { } nearest ? (nearest.Store, MathF.Sqrt(nearest.Far)) : null;

@@ -1,4 +1,5 @@
 using System.Numerics;
+using ColonyWindow;
 using HarmonyLib;
 using Meitou.Data.Gameplay.Ai;
 using Meitou.Simulation;
@@ -224,16 +225,20 @@ sealed class HaulClaims
     IEnumerable<(Machine Machine, float Share)> StopsFor(World world, CharacterCold cold, Inventory inventory, Machine store, HashSet<string> carried)
     {
         foreach (var need in Plan.Needs)
-            if (carried.Contains(need.Item) && IsOwn(world, cold, need.Machine) && RoomFor(need.Machine, need.Item) > 0) yield return (need.Machine, need.Empty ? 2 : 0.5f);
+            if (carried.Contains(need.Item) && IsOwn(world, cold, need.Machine, store) && RoomFor(need.Machine, need.Item) > 0) yield return (need.Machine, need.Empty ? 2 : 0.5f);
 
         var production = world.SystemOf<ProductionSystem>();
         foreach (var load in Plan.Loads.Values)
-            if (load.For(store.Site) && IsOwn(world, cold, load.Machine) && production?.Offers(load.Machine, store, inventory) == true)
+            if (load.For(store.Site) && IsOwn(world, cold, load.Machine, store) && production?.Offers(load.Machine, store, inventory) == true)
                 yield return (load.Machine, load.Ready ? 1 : 0.5f);
     }
 
-    static bool IsOwn(World world, CharacterCold cold, Machine machine) =>
-        world.Buildings.Find(machine.Site) is { Complete: true } site && Fallback.Owns(world, cold, site.Owner);
+    /// <summary>
+    /// Whether a machine is the character's faction's, and near the storage in the same base: the faction's others may be across the map.
+    /// </summary>
+    static bool IsOwn(World world, CharacterCold cold, Machine machine, Machine store) =>
+        world.Buildings.Find(machine.Site) is { Complete: true } site && Fallback.Owns(world, cold, site.Owner)
+        && ProductionSystem.InSourceRange(machine.Position, store.Position) && Bases.Same(world, machine.Site, store.Site);
 
     static int RoomFor(Machine machine, string item) => machine.Inputs.Where(i => i.Takes(item)).Sum(i => i.FillRoom);
 
@@ -305,8 +310,8 @@ sealed class HaulClaims
         var claims = s_search.Claims ?? (Fills(fetcher) ? SearchOf(world, fetcher, from.Id) : null);
         if (claims is null) return;
 
-        bool free = claims._claims.TryGetValue(source, out ulong character) ? character == fetcher.LastingId.Value
-            : claims.Plan.Loads.TryGetValue(source, out var load) && load.Ready;
+        bool free = Bases.Same(world, source, from.Id) && (claims._claims.TryGetValue(source, out ulong character) ? character == fetcher.LastingId.Value
+            : claims.Plan.Loads.TryGetValue(source, out var load) && load.Ready);
         if (!free) __result = null;
     }
 
@@ -320,7 +325,7 @@ sealed class HaulClaims
         var id = world.LastingIds.Find(new(character));
         if (id.IsNone || !world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { } cold || !ReferenceEquals(cold.Inventory, inv)) return;
 
-        var marked = jobs.Stockpiles.Of(world, cold);
+        var marked = jobs.Stockpiles.Where(world, there.Site);
         var goods = Carried(world, cold, store).Where(i => marked?.Contains(i.Record) != true && RoomFor(there, i.Record) > 0).ToList();
         if (goods.Count == 0) return;
 

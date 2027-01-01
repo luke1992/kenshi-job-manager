@@ -13,6 +13,10 @@ A code mod for [MeitouClient](https://github.com/VlcekM/MeitouClient) (not for t
 - **Rest when badly hurt**: those who work by priority leave their work for a free bed once bandaged and below half health in some part, and go back to
   it healed. Medic and rescue work come first, and nobody lies down with an enemy in sight. It needs the game's *Sleep when injured*. Turn it off on the
   Priorities page.
+- **Several bases**: each outpost, and your houses in each town, is a base of its own. Choose one at the top of the window, or all. Machines, sets,
+  missing materials and what is kept in stock go by base.
+- **A base for everyone**: each squad belongs to a base, at first the nearest, and a character can have another of its own. By priority they work, haul
+  and store there alone. Choose *any base* to have them work wherever they are. Set it on the Priorities page, or for one character on the Crew page.
 - **Missing materials**: tick *Make missing materials too* on the Machines page, and what a recipe lacks is made as well, at the benches and machines
   that can, only as long as it is needed.
 - **Crew page**: what every character does now, what comes next, and why the idle ones have nothing to do. Open it with **Ctrl+K**. A character that

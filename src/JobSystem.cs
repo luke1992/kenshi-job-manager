@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Text;
+using ColonyWindow;
 using Meitou.Modding;
 using Meitou.Simulation;
 using Meitou.Simulation.Ai;
@@ -17,7 +18,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// <summary>
     /// The version of the save data's layout.
     /// </summary>
-    const int SaveVersion = 10;
+    const int SaveVersion = 11;
 
     /// <summary>
     /// The layout before it, which held one job by priority without its role: still read.
@@ -38,6 +39,11 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// The layout before the chains: still read.
     /// </summary>
     const int NoChainsVersion = 9;
+
+    /// <summary>
+    /// The layout before the bases: still read.
+    /// </summary>
+    const int NoBasesVersion = 10;
 
     /// <summary>
     /// The bit that tells, beside the trip under way, that a character's work led it away from home.
@@ -108,6 +114,16 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// Whether the character has work by priority. A pure read.
     /// </summary>
     public bool WorksByPriority(CharacterCold cold) => _workers.TryGetValue(cold.LastingId.Value, out var worker) && worker.Prioritised;
+
+    /// <summary>
+    /// What is kept of a character; null for nothing. A pure read, any thread.
+    /// </summary>
+    internal Worker? WorkerOf(CharacterCold cold) => _workers.GetValueOrDefault(cold.LastingId.Value);
+
+    /// <summary>
+    /// The key of the base a character works in; "" for any place. A pure read, any thread. The other mods ask it by its name.
+    /// </summary>
+    public string HomeOf(World world, CharacterCold cold) => WorkerOf(cold)?.Home ?? "";
 
     /// <summary>
     /// Who could work at the benches, as the last look found it.
@@ -221,12 +237,13 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         if (command is EditSet edit)
         {
             if (RosterPlace(world, world.Players.SeatOf(edit)?.Faction) is >= 0 and var at) _sets.Change(world, _benches, at, edit);
+            _look = true;
             return;
         }
 
         if (command is SetChains chains)
         {
-            if (RosterPlace(world, world.Players.SeatOf(chains)?.Faction) is >= 0 and var chained) _chains.Switch(world, _benches, chained, chains.On);
+            if (RosterPlace(world, world.Players.SeatOf(chains)?.Faction) is >= 0 and var chained) _chains.Switch(world, _benches, chained, chains.Base, chains.On);
             _look = true;
             return;
         }
@@ -234,6 +251,12 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         if (command is Free free)
         {
             if (Seats.May(world, free, free.Character)) SetFree(world, free.Character);
+            return;
+        }
+
+        if (command is SetHome home)
+        {
+            SetHome(world, home);
             return;
         }
 
@@ -278,6 +301,46 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         if (command is SetJobs jobs) Change(world, cold, worker, jobs);
         else if (command is SetPriority priority) Change(cold, worker, priority);
         _look = true;
+    }
+
+    /// <summary>
+    /// Gives a character, or its squad but for those with a base of their own, another base.
+    /// </summary>
+    void SetHome(World world, SetHome command)
+    {
+        if (!Seats.May(world, command, command.Character) || !world.Characters.TryResolveNext(command.Character, out int slot)) return;
+        if (world.Characters.Cold(slot) is not { } cold || world.Players.OfCharacter(cold) is not { } faction) return;
+        if (command.Home is { Length: > 0 } key && Bases.Of(world).Find(faction.Index, key) is null) return;
+
+        var squad = new List<Worker>();
+        for (int s = 0; s < world.Characters.HighWater; s++)
+        {
+            if (!world.Characters.Next[s].Alive || world.Characters.Cold(s) is not { DiedTick: < 0 } other || other.SquadId != cold.SquadId
+                || !ReferenceEquals(world.Players.OfCharacter(other), faction) || Meitou.Simulation.Factions.SquadRegistry.IsAnimal(other)) continue;
+            if (EntryOf(world, s) is not { } worker)
+            {
+                _waiting.Add(command);
+                return;
+            }
+
+            if (command.Squad ? !worker.OwnHome : s != slot) squad.Add(worker);
+        }
+
+        if (command.Squad)
+            foreach (var worker in squad) Homes.Move(worker, command.Home, own: false);
+        else if (EntryOf(world, slot) is { } one) Homes.Move(one, command.Home ?? Homes.HomeOf(squad), own: command.Home is not null);
+        _look = true;
+    }
+
+    /// <summary>
+    /// What is kept of the character in a slot, a new entry when there is none; null when it can be given no lasting id now.
+    /// </summary>
+    Worker? EntryOf(World world, int slot)
+    {
+        if (!GiveIds(world, world.Characters.IdOf(slot), [])) return null;
+
+        ulong id = world.Characters.Cold(slot)!.LastingId.Value;
+        return _workers.TryGetValue(id, out var worker) ? worker : _workers[id] = new();
     }
 
     /// <summary>
@@ -336,9 +399,20 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         if (!slots.TrueForAll(slot => GiveIds(world, world.Characters.IdOf(slot), []))) return false;
 
-        CharacterCold[] crew = [.. slots.Select(slot => world.Characters.Cold(slot)!)];
         var stations = world.Machines.All.Where(m => WorkKinds.IsTrade(m.Data) && world.Buildings.Find(m.Site) is { Complete: true } site && site.Owner == faction.Index)
             .SelectMany(m => WorkKinds.Stations.Where(k => WorkKinds.JobsAt(m.Data, k).Length > 0).Select(k => (k, m))).ToArray();
+
+        // Each base's people are shared out among its own stations.
+        foreach (var at in slots.GroupBy(slot => HomeOf(world, world.Characters.Cold(slot)!)).ToArray())
+            SetUp(world, [.. at], [.. stations.Where(s => at.Key.Length == 0 || Bases.KeyOf(world, s.m.Site) is var place && (place.Length == 0 || place == at.Key))]);
+
+        _look = true;
+        return true;
+    }
+
+    void SetUp(World world, int[] slots, (WorkKind, Machine)[] stations)
+    {
+        CharacterCold[] crew = [.. slots.Select(slot => world.Characters.Cold(slot)!)];
         byte[][] priorities = new Setup(crew, stations, MayWork).Priorities();
         for (int i = 0; i < crew.Length; i++)
         {
@@ -351,9 +425,6 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             priorities[i].CopyTo(worker.Priorities, 0);
             Meitou.Simulation.Player.Orders.SetJobs(crew[i], true);
         }
-
-        _look = true;
-        return true;
     }
 
     /// <summary>
@@ -446,7 +517,20 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
     /// <inheritdoc/>
     public bool Allows(World world, CharacterId who, string storage, Meitou.Simulation.Items.StorageUse use, string? record) =>
-        Stockpiles.Allows(world, who, storage, use, record);
+        Stockpiles.Allows(world, who, storage, use, record) && (record is null || InReach(world, who, storage));
+
+    /// <summary>
+    /// Whether a storage is where the character's work by priority may take things from and to: in its base. What else it does goes as the game has it.
+    /// </summary>
+    bool InReach(World world, CharacterId who, string storage)
+    {
+        if (!world.Characters.TryResolveNext(who, out int slot) || world.Characters.Cold(slot) is not { } cold || WorkerOf(cold) is not { Home.Length: > 0 } worker) return true;
+
+        bool byPriority = Fallback.Asked is { } asked && cold.Jobs.Contains(asked)
+            || cold.Running is { Source: TaskSource.Job, Implicit: false } run && run.Job >= 0 && run.Job < cold.Jobs.Count && ReservedJob.RoleOf(cold.Jobs[run.Job]) is not null;
+
+        return !byPriority || Homes.Includes(world, worker, storage);
+    }
 
     /// <summary>
     /// Whether the character may work what the machine at <paramref name="site"/> makes now. Any thread.
@@ -478,6 +562,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         _stock = null;
         _able.Clear();
         StockpileGuard.Know(world);
+        Homes.Settle(world, slot => EntryOf(world, slot));
         var stock = new StockCheck(world, Stockpiles);
         _orders.Look(world, stock, _chains.Least);
         _crew = new(world, (cold, k) => _workers.TryGetValue(cold.LastingId.Value, out var w) && w.Blocked.ContainsKey(Saved(world, cold.Jobs[k])));
@@ -594,23 +679,33 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     /// <summary>
     /// Whether a bench of the player faction at <paramref name="place"/> in the roster can make an item. The Trade Post mod asks it by its name.
     /// </summary>
-    public bool CanMake(World world, int place, string item) => OffersFor(world, place, item).Any();
+    public bool CanMake(World world, int place, string item) => CanMakeAt(world, place, "", item);
+
+    /// <summary>
+    /// The same for the benches in the base of a key, "" for all.
+    /// </summary>
+    public bool CanMakeAt(World world, int place, string at, string item) => OffersFor(world, place, at, item).Any();
 
     /// <summary>
     /// Adds a line for <paramref name="count"/> of an item to the bench with the shortest queue that can make it; false when none can. The Trade Post mod
     /// calls it by its name.
     /// </summary>
-    public bool Request(World world, int place, string item, int count)
+    public bool Request(World world, int place, string item, int count) => RequestAt(world, place, "", item, count);
+
+    /// <summary>
+    /// The same for the benches in the base of a key, "" for all.
+    /// </summary>
+    public bool RequestAt(World world, int place, string at, string item, int count)
     {
         var id = new Guid(System.Security.Cryptography.MD5.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"request/{place}/{item}/{count}/{world.Tick}"))));
         _look = true;
 
-        return OffersFor(world, place, item).Any(o => _benches.Add(world, o.Machine, o.Option.Key, id, MakeMode.Amount, Math.Clamp(count, 1, JobRule.MaxStock), CraftBillSettings.AnyStockGrade, false));
+        return OffersFor(world, place, at, item).Any(o => _benches.Add(world, o.Machine, o.Option.Key, id, MakeMode.Amount, Math.Clamp(count, 1, JobRule.MaxStock), CraftBillSettings.AnyStockGrade, false));
     }
 
-    static IEnumerable<SetOrders.Offer> OffersFor(World world, int place, string item) =>
+    static IEnumerable<SetOrders.Offer> OffersFor(World world, int place, string at, string item) =>
         world.SystemOf<ProductionSystem>() is { } production && place >= 0 && place < world.Players.Factions.Count
-            ? SetOrders.Offers(world, production, world.Players.Factions[place])[item].OrderByDescending(o => o.Option.Level).ThenBy(o => o.Machine.Craft!.Queue.Count)
+            ? SetOrders.Offers(world, production, world.Players.Factions[place])[item].Where(o => at.Length == 0 || Bases.KeyOf(world, o.Machine.Site) == at).OrderByDescending(o => o.Option.Level).ThenBy(o => o.Machine.Craft!.Queue.Count)
                 .ThenBy(o => o.Machine.Site, StringComparer.Ordinal) : [];
 
     /// <summary>
@@ -623,7 +718,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         int able = 0, owner = world.Buildings.Find(machine.Site)?.Owner ?? -1;
         foreach (var (character, worker) in _workers)
         {
-            if (worker.Priorities[(int)kind] == 0) continue;
+            if (worker.Priorities[(int)kind] == 0 || !Homes.Includes(world, worker, machine.Site)) continue;
 
             var id = world.LastingIds.Find(new(character));
             if (id.IsNone || !world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { DiedTick: < 0 } cold) continue;
@@ -645,6 +740,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         {
             if (world.Characters.Cold(slot) is not { DiedTick: < 0, Stats: not null } cold || world.Players.OfCharacter(cold)?.Index != faction
                 || Meitou.Simulation.Factions.SquadRegistry.IsAnimal(cold) || !GiveIds(world, world.Characters.IdOf(slot), [])) continue;
+            if (!Homes.Includes(world, WorkerOf(cold), machine.Site)) continue;
 
             ulong id = cold.LastingId.Value;
             bool comes = cold.Jobs.Exists(j => j.Site == machine.Site) || _workers.TryGetValue(id, out var worker) && worker.Priorities[(int)kind] > 0;
@@ -843,7 +939,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             }
 
             JobRef? doing = ReservedJob.IndexIn(cold) is >= 0 and var at ? JobRef.Of(cold.Jobs[at]) : null;
-            workers.Add(new(id, [.. worker.Priorities], jobs, doing));
+            workers.Add(new(id, [.. worker.Priorities], jobs, doing, worker.Home, worker.OwnHome));
         }
 
         var kinds = _kinds.Where(k => k.Key < world.Players.Factions.Count)
@@ -851,7 +947,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         StationView[] stations = [.. Stations(world)];
 
-        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations), Materials(world), _sets.View, Stockpiles.View(world), _chains.View(), _chains.Factions(world));
+        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations), Materials(world), _sets.View, Stockpiles.View(world), _chains.View(), _chains.Chaining(world));
     }
 
     #endregion
@@ -888,6 +984,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
             // One byte that was a yes or no: the walk home counts as a trip, for both are begun again after a load.
             writer.Write((byte)((worker.Trip is not null || worker.HomeWalk is not null ? 1 : 0) | (worker.Strayed ? StrayedBit : 0)));
+            Wire.Write(writer, worker.Home);
+            writer.Write(worker.OwnHome);
         }
 
         writer.Write(_kinds.Count);
@@ -909,7 +1007,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
     {
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         int version = reader.ReadInt32();
-        if (version is not (SaveVersion or NoChainsVersion or NoTripsVersion or NoSetsVersion or OneJobVersion)) throw new InvalidDataException($"Job Manager save data of version {version}; this mod reads up to {SaveVersion}");
+        if (version is not (SaveVersion or NoBasesVersion or NoChainsVersion or NoTripsVersion or NoSetsVersion or OneJobVersion)) throw new InvalidDataException($"Job Manager save data of version {version}; this mod reads up to {SaveVersion}");
 
         _workers.Clear();
         _kinds.Clear();
@@ -935,6 +1033,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             int ways = version <= NoTripsVersion ? 1 : reader.ReadByte();
             worker.TripLoaded = (ways & 1) != 0;
             worker.Strayed = (ways & StrayedBit) != 0;
+            if (version > NoBasesVersion) (worker.Home, worker.OwnHome) = (Wire.ReadText(reader), reader.ReadBoolean());
             worker.Held = held;
             worker.Loaded = held.Length > 0;
             if (held.Any(h => h.Role == HeldRole.Work && WorkKinds.MovesBodies((Meitou.Data.Gameplay.Ai.TaskType)h.Type))) worker.ResumesUntil = long.MaxValue;
@@ -954,9 +1053,9 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         _orders.Read(reader);
         _benches.Read(reader);
-        if (version >= NoTripsVersion) _sets.Read(reader);
+        if (version >= NoTripsVersion) _sets.Read(reader, version > NoBasesVersion);
         else _sets.Clear();
-        if (version > NoChainsVersion) _chains.Read(reader);
+        if (version > NoChainsVersion) _chains.Read(reader, version > NoBasesVersion);
         else _chains.Clear();
     }
 
@@ -966,6 +1065,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         foreach (var (character, worker) in _workers.OrderBy(w => w.Key))
         {
             hasher.Add(character);
+            foreach (char c in worker.Home ?? "") hasher.Add((int)c);
             foreach (byte priority in worker.Priorities) hasher.Add((int)priority);
             foreach (var (job, rule) in worker.Rules.OrderBy(r => r.Key))
             {

@@ -6,9 +6,15 @@ using Meitou.Simulation.Production;
 namespace JobManager;
 
 /// <summary>
-/// Turns on or off that the giver's benches make the materials others lack.
+/// Gives a character the base it works in, or its whole squad but for those with one of their own: a base's key, "" for any place, or null for the
+/// character to go with its squad again.
 /// </summary>
-public sealed record SetChains(bool On) : SimCommand, IPausedCommand;
+public sealed record SetHome(CharacterId Character, string? Home, bool Squad) : SimCommand, IPausedCommand;
+
+/// <summary>
+/// Turns on or off that the giver's benches in the base of a key, "" for all bases, make the materials others lack.
+/// </summary>
+public sealed record SetChains(bool On, string Base) : SimCommand, IPausedCommand;
 
 /// <summary>
 /// Ends all a stuck character is on, so that it chooses anew.
@@ -152,9 +158,9 @@ public enum SetChange : byte
 }
 
 /// <summary>
-/// Changes the production of a loadout of the giver's faction.
+/// Changes the production of a loadout of the giver's faction in the base of a key, "" for one at whatever base can.
 /// </summary>
-public sealed record EditSet(int Set, SetChange Change, int Value, string Record = "") : SimCommand, IPausedCommand
+public sealed record EditSet(int Set, string Base, SetChange Change, int Value, string Record = "") : SimCommand, IPausedCommand
 {
     /// <summary>
     /// The mode of a set that is not made.
@@ -180,10 +186,10 @@ public enum PieceState : byte
 public sealed record PieceView(int Slot, string SlotName, string Record, IReadOnlyList<string> Allowed, PieceState State, int Have, int Want, string Site, Guid Line);
 
 /// <summary>
-/// A loadout as something to make: its mode, a <see cref="MakeMode"/> or <see cref="EditSet.Off"/>, how many, whether each piece is for
+/// A loadout as something to make in the base of a key, "" for any: its mode, a <see cref="MakeMode"/> or <see cref="EditSet.Off"/>, how many, whether each piece is for
 /// the best at it, whether it goes to the top of the queues, and its pieces.
 /// </summary>
-public sealed record SetView(int Faction, int Set, string Name, int Mode, int Amount, bool Best, bool High, IReadOnlyList<PieceView> Pieces);
+public sealed record SetView(int Faction, int Set, string Base, string Name, int Mode, int Amount, bool Best, bool High, IReadOnlyList<PieceView> Pieces);
 
 /// <summary>
 /// Who may give the mod's commands.
@@ -205,9 +211,15 @@ static class Seats
 public readonly record struct JobView(JobRef Job, JobRule Rule, JobBlock Block, int Stock);
 
 /// <summary>
-/// A character's jobs with something set on them, its priorities in the order of <see cref="WorkKind"/>, and what it does by them now.
+/// A character's jobs with something set on them, its priorities in the order of <see cref="WorkKind"/>, what it does by them now, the key of its base, ""
+/// for any place and null for none yet, and whether that is its own and not its squad's.
 /// </summary>
-public sealed record WorkerView(CharacterId Character, byte[] Priorities, IReadOnlyList<JobView> Jobs, JobRef? Doing);
+public sealed record WorkerView(CharacterId Character, byte[] Priorities, IReadOnlyList<JobView> Jobs, JobRef? Doing, string? Home, bool OwnHome);
+
+/// <summary>
+/// A base, "" for all, in which a faction's benches make the materials others lack.
+/// </summary>
+public readonly record struct ChainingView(int Faction, string Base);
 
 /// <summary>
 /// The settings of a player faction's kinds of work, in the order of <see cref="WorkKind"/>.
@@ -275,12 +287,17 @@ public sealed record KeptView(string Site, IReadOnlyList<string> Items);
 public sealed record WorkersView(IReadOnlyList<WorkerView> Workers, IReadOnlyList<KindsView> Kinds, IReadOnlyList<OrderView> Orders,
     IReadOnlyList<BenchView> Benches, IReadOnlyList<StationView> Stations, IReadOnlyList<LevelsView> Levels,
     IReadOnlyList<MaterialsView> Materials, IReadOnlyList<SetView>? Sets, IReadOnlyList<KeptView> Kept,
-    IReadOnlyList<ChainView> Chains, IReadOnlyList<int> Chaining)
+    IReadOnlyList<ChainView> Chains, IReadOnlyList<ChainingView> Chaining)
 {
     /// <summary>
     /// What is set on <paramref name="character"/>; null for nothing.
     /// </summary>
     public WorkerView? Of(CharacterId character) => Workers.FirstOrDefault(w => w.Character == character);
+
+    /// <summary>
+    /// Whether a character is one of those the pages show: of the base chosen, or of no one base.
+    /// </summary>
+    public static bool Shows(WorkersView? view, CharacterId character) => view?.Of(character)?.Home is not { Length: > 0 } home || ColonyWindow.Colony.Shows(home);
 
     /// <summary>
     /// Whether the machine at <paramref name="site"/> goes without <paramref name="item"/> because it is a stockpile.
@@ -367,6 +384,23 @@ sealed class SetJobsCodec : ICommandCodec<SetJobs>
 
         return new(character, jobs, (JobSetting)reader.ReadByte(), reader.ReadInt32()) { Tick = tick };
     }
+}
+
+/// <summary>
+/// <see cref="SetHome"/> between a player's game and a server.
+/// </summary>
+sealed class SetHomeCodec : ICommandCodec<SetHome>
+{
+    /// <inheritdoc/>
+    public void Write(BinaryWriter writer, SetHome command)
+    {
+        Wire.Write(writer, command.Character);
+        Wire.Write(writer, command.Home);
+        writer.Write(command.Squad);
+    }
+
+    /// <inheritdoc/>
+    public SetHome Read(BinaryReader reader, long tick) => new(Wire.ReadCharacter(reader), Wire.ReadText(reader), reader.ReadBoolean()) { Tick = tick };
 }
 
 /// <summary>
@@ -477,10 +511,14 @@ sealed class PasteLinesCodec : ICommandCodec<PasteLines>
 sealed class SetChainsCodec : ICommandCodec<SetChains>
 {
     /// <inheritdoc/>
-    public void Write(BinaryWriter writer, SetChains command) => writer.Write(command.On);
+    public void Write(BinaryWriter writer, SetChains command)
+    {
+        writer.Write(command.On);
+        writer.Write(command.Base);
+    }
 
     /// <inheritdoc/>
-    public SetChains Read(BinaryReader reader, long tick) => new(reader.ReadBoolean()) { Tick = tick };
+    public SetChains Read(BinaryReader reader, long tick) => new(reader.ReadBoolean(), reader.ReadString()) { Tick = tick };
 }
 
 /// <summary>
@@ -504,6 +542,7 @@ sealed class EditSetCodec : ICommandCodec<EditSet>
     public void Write(BinaryWriter writer, EditSet command)
     {
         writer.Write(command.Set);
+        writer.Write(command.Base);
         writer.Write((byte)command.Change);
         writer.Write(command.Value);
         writer.Write(command.Record);
@@ -511,7 +550,7 @@ sealed class EditSetCodec : ICommandCodec<EditSet>
 
     /// <inheritdoc/>
     public EditSet Read(BinaryReader reader, long tick) =>
-        new(reader.ReadInt32(), (SetChange)reader.ReadByte(), reader.ReadInt32(), reader.ReadString()) { Tick = tick };
+        new(reader.ReadInt32(), reader.ReadString(), (SetChange)reader.ReadByte(), reader.ReadInt32(), reader.ReadString()) { Tick = tick };
 }
 
 /// <summary>
@@ -538,6 +577,8 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
 
             writer.Write(worker.Doing is not null);
             if (worker.Doing is { } doing) Wire.Write(writer, doing);
+            Wire.Write(writer, worker.Home);
+            writer.Write(worker.OwnHome);
         }
 
         writer.Write(view.Kinds.Count);
@@ -618,7 +659,11 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
         }
 
         writer.Write(view.Chaining.Count);
-        foreach (int faction in view.Chaining) writer.Write(faction);
+        foreach (var chaining in view.Chaining)
+        {
+            writer.Write(chaining.Faction);
+            writer.Write(chaining.Base);
+        }
 
         writer.Write(view.Sets is not null);
         if (view.Sets is null) return;
@@ -631,6 +676,7 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
     {
         writer.Write(set.Faction);
         writer.Write(set.Set);
+        writer.Write(set.Base);
         writer.Write(set.Name);
         writer.Write(set.Mode);
         writer.Write(set.Amount);
@@ -653,7 +699,7 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
     }
 
     static SetView ReadSet(BinaryReader reader) =>
-        new(reader.ReadInt32(), reader.ReadInt32(), reader.ReadString(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadBoolean(), reader.ReadBoolean(), Wire.ReadList(reader, r =>
+        new(reader.ReadInt32(), reader.ReadInt32(), reader.ReadString(), reader.ReadString(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadBoolean(), reader.ReadBoolean(), Wire.ReadList(reader, r =>
             new PieceView(r.ReadInt32(), r.ReadString(), r.ReadString(), Wire.ReadList(r, i => i.ReadString()), (PieceState)r.ReadByte(), r.ReadInt32(), r.ReadInt32(),
                 r.ReadString(), Wire.ReadGuid(r))));
 
@@ -667,7 +713,7 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
             Wire.ReadList(reader, r => new StationView(r.ReadString(), r.ReadInt32(), (WorkKind)r.ReadByte())),
             Wire.ReadList(reader, ReadLevels), Wire.ReadList(reader, ReadMaterials), null,
             Wire.ReadList(reader, r => new KeptView(r.ReadString(), Wire.ReadList(r, i => i.ReadString()))),
-            Wire.ReadList(reader, r => new ChainView(Wire.ReadGuid(r), r.ReadString(), r.ReadString())), Wire.ReadList(reader, r => r.ReadInt32()));
+            Wire.ReadList(reader, r => new ChainView(Wire.ReadGuid(r), r.ReadString(), r.ReadString())), Wire.ReadList(reader, r => new ChainingView(r.ReadInt32(), r.ReadString())));
 
         return reader.ReadBoolean() ? view with { Sets = Wire.ReadList(reader, ReadSet) } : view;
     }
@@ -724,7 +770,7 @@ sealed class WorkersViewCodec : ISnapshotExtraCodec<WorkersView>
 
         return new(character, priorities,
             Wire.ReadList(reader, r => new JobView(Wire.ReadJob(r), JobRule.Read(r), (JobBlock)r.ReadByte(), r.ReadInt32())),
-            reader.ReadBoolean() ? Wire.ReadJob(reader) : null);
+            reader.ReadBoolean() ? Wire.ReadJob(reader) : null, Wire.ReadText(reader), reader.ReadBoolean());
     }
 }
 
@@ -756,6 +802,17 @@ static class Wire
     }
 
     public static JobRef ReadJob(BinaryReader reader) => new((TaskType)reader.ReadInt32(), reader.ReadString(), ReadCharacter(reader));
+
+    /// <summary>
+    /// A text that may be missing.
+    /// </summary>
+    public static void Write(BinaryWriter writer, string? text)
+    {
+        writer.Write(text is not null);
+        if (text is not null) writer.Write(text);
+    }
+
+    public static string? ReadText(BinaryReader reader) => reader.ReadBoolean() ? reader.ReadString() : null;
 
     public static IReadOnlyList<T> ReadList<T>(BinaryReader reader, Func<BinaryReader, T> read)
     {

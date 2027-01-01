@@ -23,6 +23,17 @@ sealed class Worker
     public byte[] Priorities { get; } = new byte[WorkKinds.Count];
 
     /// <summary>
+    /// The key of the base it works in, "" for any place, null while it has none yet, and whether that is its own and not its squad's.
+    /// </summary>
+    public string? Home { get; set; }
+    public bool OwnHome { get; set; }
+
+    /// <summary>
+    /// The squad it was last seen in. Not saved, as the game numbers the squads anew at each load.
+    /// </summary>
+    public int? Squad { get; set; }
+
+    /// <summary>
     /// The jobs passed over and why, replaced whole by each pass so the parallel think reads a settled one. Not saved: worked out again.
     /// </summary>
     public IReadOnlyDictionary<SavedJob, JobBlock> Blocked { get; set; } = new Dictionary<SavedJob, JobBlock>();
@@ -124,7 +135,7 @@ sealed class Worker
     /// <summary>
     /// Whether nothing is set, so the character needs no entry.
     /// </summary>
-    public bool Empty => Rules.Count == 0 && !Prioritised && Doing is null && Held.Count == 0;
+    public bool Empty => Rules.Count == 0 && !Prioritised && Doing is null && Held.Count == 0 && Home is null;
 
     /// <summary>
     /// The rule on <paramref name="job"/>.

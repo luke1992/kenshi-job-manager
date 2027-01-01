@@ -224,7 +224,12 @@ sealed class ProductionTab
         var sets = SetScreen.SetsOf(player);
         string[] pages = sets is null ? Pages : PagesWithSets;
         if ((int)_page >= pages.Length) _page = Page.Machines;
-        if (pageSwitch) DrawPageSwitch(canvas, pages, ref r, s);
+        if (pageSwitch)
+        {
+            _colony.DrawBases(canvas, new(r.X + r.Width - 200f * s, r.Y, 200f * s, 24f * s));
+            DrawPageSwitch(canvas, pages, ref r, s);
+        }
+
         if (_page != Page.Machines)
         {
             if (_page == Page.Priorities) _priorities.Draw(canvas, player, r, s);
@@ -263,11 +268,13 @@ sealed class ProductionTab
 
     static void DrawChains(KitCanvas canvas, PlayerInterface player, UiRect r, float s)
     {
-        bool on = player.Session.CurrentSnapshot.Extra<WorkersView>()?.Chaining.Contains(player.Viewer.Faction) == true;
-        string tooltip = Text.Of("When a bench lacks a material that another machine of the outpost can make, a line for it is added\n"
+        string shown = Colony.Base;
+        var chaining = player.Session.CurrentSnapshot.Extra<WorkersView>()?.Chaining.Where(c => c.Faction == player.Viewer.Faction).ToArray() ?? [];
+        bool on = chaining.Any(c => c.Base.Length == 0 || c.Base == shown) || shown.Length == 0 && chaining.Length > 0;
+        string tooltip = Text.Of("When a bench lacks a material that another machine of its base can make, a line for it is added\n"
             + "at the top there, and goes when it is no longer needed. Machines held at a stock limit go on for it too");
         if (canvas.TickBox(KitMotion.Id(Scope + 31), r with { Width = r.Height }, on, tooltip))
-            player.Say(new SetChains(!on) { Tick = player.Session.CommandTick });
+            player.Say(new SetChains(!on, shown) { Tick = player.Session.CommandTick });
         KitParts.DrawText(canvas, Text.Of("Make missing materials too"), r with { X = r.X + r.Height + 8f * s, Width = r.Width - r.Height - 8f * s }, 0, 12f * s, canvas.Tokens.PaperLight);
     }
 
@@ -286,7 +293,8 @@ sealed class ProductionTab
     static List<MachineSnapshot> Machines(PlayerInterface player)
     {
         var snapshot = player.Session.CurrentSnapshot;
-        var owned = snapshot.Buildings.Where(b => b.Complete && b.Owner == player.Viewer.Faction).Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
+        var bases = snapshot.Extra<BasesView>();
+        var owned = snapshot.Buildings.Where(b => b.Complete && b.Owner == player.Viewer.Faction && (Colony.Base.Length == 0 || bases?.Of(b.Id)?.Key == Colony.Base)).Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
 
         var stations = snapshot.Extra<WorkersView>()?.Stations.ToDictionary(s => s.Site) ?? [];
 
@@ -394,7 +402,7 @@ sealed class ProductionTab
         Pick(19, new(r.X + half + gap, r.Y, half, height), [Text.Of("Any state"), .. Stands.Select(NameOf)],
             _stand is { } stand ? Array.IndexOf(Stands, stand) + 1 : 0, pick => _stand = pick == 0 ? null : Stands[pick - 1], Text.Of("Show machines in one state"));
         Pick(20, new(r.X, r.Y + height + gap, r.Width, height), [Text.Of("Sort by type"), Text.Of("Sort by name"), Text.Of("Sort by state")],
-            (int)_sort, pick => _sort = (Sort)pick, Text.Of("Order within each outpost"));
+            (int)_sort, pick => _sort = (Sort)pick, Text.Of("Order within each base"));
     }
 
     /// <summary>
@@ -430,22 +438,17 @@ sealed class ProductionTab
     };
 
     /// <summary>
-    /// The machines by outpost, the one the player is at first.
+    /// The machines by base, the one the player is at first.
     /// </summary>
     List<CraftStationGroup> Groups(PlayerInterface player, List<MachineSnapshot> machines)
     {
         var snapshot = player.Session.CurrentSnapshot;
-        var places = snapshot.Buildings.ToDictionary(b => b.Id, b => b.Position, StringComparer.Ordinal);
+        var view = snapshot.Extra<BasesView>();
+        var all = Colony.All(player).ToList();
+        int active = view?.Near(player.Viewer.Faction, player.Session.Camera.Current.Target, float.MaxValue) is { } near ? all.IndexOf(near) + 1 : 0;
 
-        int TownOf(string site)
-        {
-            var at = places[site];
-            return snapshot.Outposts.Where(t => Vector3.DistanceSquared(t.Position, at) <= t.Radius * t.Radius)
-                .OrderBy(t => Vector3.DistanceSquared(t.Position, at)).FirstOrDefault()?.Number ?? 0;
-        }
-
-        return CraftStationGroups.Of(machines, m => FoundProduct(snapshot, m) ?? player.Production.StationName(m), TownOf, n => snapshot.Outposts.FirstOrDefault(t => t.Number == n)?.Name,
-            player.TownPanel.ActiveTown()?.Number ?? 0, _machineSearch);
+        return CraftStationGroups.Of(machines, m => FoundProduct(snapshot, m) ?? player.Production.StationName(m), site => view?.Of(site) is { } at ? all.IndexOf(at) + 1 : 0,
+            n => n > 0 && n <= all.Count ? all[n - 1].Name : null, active, _machineSearch);
     }
 
     /// <summary>

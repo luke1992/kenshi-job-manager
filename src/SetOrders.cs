@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using ColonyWindow;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Simulation;
 using Meitou.Simulation.Player;
@@ -74,9 +75,14 @@ sealed class SetOrders
     public readonly record struct Offer(Machine Machine, CraftOption Option);
 
     /// <summary>
-    /// The orders, by the player faction's place in the roster and the loadout's id.
+    /// An order: the player faction's place in the roster, the loadout's id, and the key of the base it is made in, "" for whatever base can.
     /// </summary>
-    readonly SortedDictionary<(int Place, int Set), Order> _orders = [];
+    readonly record struct Key(int Place, int Set, string Base) : IComparable<Key>
+    {
+        public int CompareTo(Key other) => Place != other.Place ? Place.CompareTo(other.Place) : Set != other.Set ? Set.CompareTo(other.Set) : string.CompareOrdinal(Base, other.Base);
+    }
+
+    readonly SortedDictionary<Key, Order> _orders = [];
 
     readonly LoadoutLink _loadouts = new();
 
@@ -98,7 +104,10 @@ sealed class SetOrders
     public void Change(World world, BenchLines benches, int place, EditSet command)
     {
         if (_loadouts.Of(world, place)?.Any(s => s.Id == command.Set) != true) return;
-        if (!_orders.TryGetValue((place, command.Set), out var order)) _orders[(place, command.Set)] = order = new();
+        if (command.Base.Length > 0 && Bases.Of(world).Find(world.Players.Factions[place].Index, command.Base) is null) return;
+
+        var key = new Key(place, command.Set, command.Base);
+        if (!_orders.TryGetValue(key, out var order)) _orders[key] = order = new();
 
         switch (command.Change)
         {
@@ -161,33 +170,70 @@ sealed class SetOrders
         {
             var faction = world.Players.Factions[place];
             var sets = _loadouts.Of(world, place)!;
-            foreach (var key in _orders.Keys.Where(k => k.Place == place && sets.All(s => s.Id != k.Set)).ToArray())
+            string[] bases = BasesOf(world, faction);
+            Fold(world, benches, place, bases);
+            foreach (var key in _orders.Keys.Where(k => k.Place == place && (sets.All(s => s.Id != k.Set) || !bases.Contains(k.Base))).ToArray())
             {
                 Withdraw(world, benches, _orders[key]);
                 _orders.Remove(key);
             }
 
-            if (sets.Count == 0) continue;
-
-            var offers = Offers(world, production, faction);
-            var pieces = sets.ToDictionary(s => s.Id, s => s.Slots.Select(slot => new Piece(slot)).ToArray());
-            foreach (var set in sets) DropSlots(world, benches, _orders.GetValueOrDefault((place, set.Id)), set);
-            foreach (var set in sets)
-                foreach (var piece in pieces[set.Id]) Settle(world, benches, offers, (place, set.Id), piece);
-
-            Fill(world, benches, offers, place, pieces);
-            foreach (var set in sets)
-            {
-                if (_orders.GetValueOrDefault((place, set.Id)) is not { } order) continue;
-
-                Place(world, benches, order);
-                if (order.Best) GiveToBest(world, benches, order, (machine, now) => bestAt(faction.Index, machine, now));
-            }
-
-            views.AddRange(sets.Select(s => ViewOf(faction.Index, s, _orders.GetValueOrDefault((place, s.Id)), pieces[s.Id])));
+            if (sets.Count > 0) Look(world, benches, production, place, faction, sets, bases, bestAt, views);
         }
 
         View = views;
+    }
+
+    /// <summary>
+    /// The bases a faction's sets are made in: whatever base can, and each one when there are several.
+    /// </summary>
+    static string[] BasesOf(World world, PlayerFaction faction)
+    {
+        string[] keys = [.. Bases.Of(world).For(faction.Index).Select(b => b.Key)];
+        return keys.Length < 2 ? [""] : ["", .. keys];
+    }
+
+    /// <summary>
+    /// With one base left, what was ordered there goes on as the order for all, unless there is one.
+    /// </summary>
+    void Fold(World world, BenchLines benches, int place, string[] bases)
+    {
+        if (bases.Length > 1 || Bases.Of(world).For(world.Players.Factions[place].Index).FirstOrDefault() is not { } last) return;
+
+        foreach (var key in _orders.Keys.Where(k => k.Place == place && k.Base == last.Key).ToArray())
+        {
+            _orders.Remove(key, out var order);
+            if (!_orders.TryAdd(key with { Base = "" }, order!)) Withdraw(world, benches, order!);
+        }
+    }
+
+    void Look(World world, BenchLines benches, ProductionSystem production, int place, PlayerFaction faction, IReadOnlyList<LoadoutSet> sets, string[] bases,
+        Func<int, Machine, ulong, ulong> bestAt, List<SetView> views)
+    {
+        var all = Offers(world, production, faction);
+        var offers = bases.ToDictionary(at => at, at => at.Length == 0 ? all
+            : all.SelectMany(g => g).Where(o => Bases.KeyOf(world, o.Machine.Site) == at).ToLookup(o => o.Option.Item, StringComparer.Ordinal), StringComparer.Ordinal);
+        var pieces = new SortedDictionary<Key, Piece[]>();
+        foreach (var set in sets)
+            foreach (string at in bases)
+            {
+                var key = new Key(place, set.Id, at);
+                pieces[key] = [.. set.Slots.Select(slot => new Piece(slot))];
+                DropSlots(world, benches, _orders.GetValueOrDefault(key), set);
+                foreach (var piece in pieces[key]) Settle(world, benches, offers[at], key, piece);
+            }
+
+        Fill(world, benches, offers, pieces);
+        foreach (var key in pieces.Keys)
+        {
+            if (_orders.GetValueOrDefault(key) is not { } order) continue;
+
+            Place(world, benches, order);
+            if (order.Best) GiveToBest(world, benches, order, (machine, now) => bestAt(faction.Index, machine, now));
+        }
+
+        foreach (string at in bases)
+            views.AddRange(sets.Select(s => new Key(place, s.Id, at) is var key ? ViewOf(faction.Index, at, s, _orders.GetValueOrDefault(key), pieces[key]) : null!));
     }
 
     /// <summary>
@@ -242,7 +288,7 @@ sealed class SetOrders
     /// <summary>
     /// Finds which item a piece is and whether it has a line; one that no longer fits the loadout is taken off its bench.
     /// </summary>
-    void Settle(World world, BenchLines benches, ILookup<string, Offer> offers, (int Place, int Set) key, Piece piece)
+    void Settle(World world, BenchLines benches, ILookup<string, Offer> offers, Key key, Piece piece)
     {
         var order = _orders.GetValueOrDefault(key);
         int slot = piece.Slot.Slot;
@@ -316,43 +362,49 @@ sealed class SetOrders
         option is not null && (option.Kind != CraftKind.Weapon || ShopQuality.WeaponGrade(option.Level) is var grade && grade >= item.Min && grade <= item.Max);
 
     /// <summary>
-    /// Sets how many each line makes, and adds the lines there are not yet. What is in stock is dealt out among the sets that ask for the same
-    /// item, those with a number first and the highest quality before the lower.
+    /// Sets how many each line makes, and adds the lines there are not yet. What a base has in stock is dealt out among the sets that ask for the same
+    /// item there, those with a number first and the highest quality before the lower.
     /// </summary>
-    void Fill(World world, BenchLines benches, ILookup<string, Offer> offers, int place, Dictionary<int, Piece[]> sets)
+    void Fill(World world, BenchLines benches, Dictionary<string, ILookup<string, Offer>> offers, SortedDictionary<Key, Piece[]> sets)
     {
-        var dealt = new Dictionary<string, int>(StringComparer.Ordinal);
-        var active = sets.Where(s => _orders.GetValueOrDefault((place, s.Key))?.Mode is not null).OrderBy(s => s.Key)
-            .SelectMany(s => s.Value.Where(p => p.State == PieceState.Ready).Select(p => (Set: s.Key, Order: _orders[(place, s.Key)], Piece: p))).ToArray();
+        var dealt = new Dictionary<(string Base, string Record), int>();
+        var active = sets.Where(s => _orders.GetValueOrDefault(s.Key)?.Mode is not null)
+            .SelectMany(s => s.Value.Where(p => p.State == PieceState.Ready).Select(p => (s.Key, Order: _orders[s.Key], Piece: p))).ToArray();
 
-        foreach (var (set, order, piece) in active.Where(a => a.Order.Mode != MakeMode.Unlimited).OrderByDescending(a => a.Piece.Item.Min))
+        foreach (var (key, order, piece) in active.Where(a => a.Order.Mode != MakeMode.Unlimited).OrderByDescending(a => a.Piece.Item.Min))
         {
             bool stock = order.Mode == MakeMode.Stock;
-            int before = stock ? dealt.GetValueOrDefault(piece.Item.Record) : 0;
+            int before = stock ? dealt.GetValueOrDefault(DealtAt(world, key, order, piece)) : 0;
             piece.Want = order.Amount;
-            if (!Keep(world, benches, offers, (place, set), order, piece, order.Mode!.Value, before + order.Amount)) continue;
+            if (!Keep(world, benches, offers[key.Base], key, order, piece, order.Mode!.Value, before + order.Amount)) continue;
 
             var line = order.Lines[piece.Slot.Slot];
             int have = stock ? benches.Stock(world, line.Site, line.Line) - before : benches.Made(world, line.Site, line.Line);
             piece.Have = Math.Clamp(have, 0, order.Amount);
-            if (stock) dealt[piece.Item.Record] = before + order.Amount;
+            if (stock) dealt[DealtAt(world, key, order, piece)] = before + order.Amount;
         }
 
-        foreach (var set in active.Where(a => a.Order.Mode == MakeMode.Unlimited).GroupBy(a => a.Set)) FillNext(world, benches, offers, (place, set.Key),
-            set.First().Order, [.. set.Select(a => a.Piece)], dealt);
+        foreach (var set in active.Where(a => a.Order.Mode == MakeMode.Unlimited).GroupBy(a => a.Key))
+            FillNext(world, benches, offers[set.Key.Base], set.Key, set.First().Order, [.. set.Select(a => a.Piece)], dealt);
     }
+
+    /// <summary>
+    /// The base a piece's line counts the stock of, with the item; that of the order while it has no line.
+    /// </summary>
+    static (string Base, string Record) DealtAt(World world, Key key, Order order, Piece piece) =>
+        (order.Lines.TryGetValue(piece.Slot.Slot, out var line) ? Bases.KeyOf(world, line.Site) : key.Base, piece.Item.Record);
 
     /// <summary>
     /// Sets without end: each piece is made until there is one more of it than there are whole sets, so that no piece runs ahead of the others.
     /// </summary>
-    void FillNext(World world, BenchLines benches, ILookup<string, Offer> offers, (int Place, int Set) key, Order order, Piece[] pieces,
-        Dictionary<string, int> dealt)
+    void FillNext(World world, BenchLines benches, ILookup<string, Offer> offers, Key key, Order order, Piece[] pieces,
+        Dictionary<(string Base, string Record), int> dealt)
     {
         var made = pieces.Where(p => order.Lines.ContainsKey(p.Slot.Slot)
-            || Keep(world, benches, offers, key, order, p, MakeMode.Stock, dealt.GetValueOrDefault(p.Item.Record) + 1)).ToArray();
+            || Keep(world, benches, offers, key, order, p, MakeMode.Stock, dealt.GetValueOrDefault(DealtAt(world, key, order, p)) + 1)).ToArray();
         if (made.Length == 0) return;
 
-        foreach (var same in made.GroupBy(p => p.Item.Record))
+        foreach (var same in made.GroupBy(p => DealtAt(world, key, order, p)))
             foreach (var piece in same)
             {
                 var line = order.Lines[piece.Slot.Slot];
@@ -362,7 +414,8 @@ sealed class SetOrders
         int next = made.Min(p => p.Have) + 1;
         foreach (var piece in made)
         {
-            int target = dealt[piece.Item.Record] = dealt.GetValueOrDefault(piece.Item.Record) + next;
+            var at = DealtAt(world, key, order, piece);
+            int target = dealt[at] = dealt.GetValueOrDefault(at) + next;
             Keep(world, benches, offers, key, order, piece, MakeMode.Stock, target);
         }
     }
@@ -370,7 +423,7 @@ sealed class SetOrders
     /// <summary>
     /// Sets a piece's line to make <paramref name="amount"/>, adding it to a bench first when it has none; false when no bench has room for it.
     /// </summary>
-    static bool Keep(World world, BenchLines benches, ILookup<string, Offer> offers, (int Place, int Set) key, Order order, Piece piece, MakeMode mode, int amount)
+    static bool Keep(World world, BenchLines benches, ILookup<string, Offer> offers, Key key, Order order, Piece piece, MakeMode mode, int amount)
     {
         int slot = piece.Slot.Slot;
         var (_, min, max) = piece.Item;
@@ -382,7 +435,7 @@ sealed class SetOrders
             return true;
         }
 
-        var id = new Guid(MD5.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"set/{key.Place}/{key.Set}/{slot}/{piece.Item.Record}/{order.Serial}/{world.Tick}"))));
+        var id = new Guid(MD5.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"set/{key.Place}/{key.Base}/{key.Set}/{slot}/{piece.Item.Record}/{order.Serial}/{world.Tick}"))));
         foreach (var (machine, option) in BestOffers(offers, piece.Item))
         {
             if (!benches.Add(world, machine, option.Key, id, mode, amount, grade, min == max)) continue;
@@ -398,8 +451,8 @@ sealed class SetOrders
         return false;
     }
 
-    static SetView ViewOf(int faction, LoadoutSet set, Order? order, Piece[] pieces) =>
-        new(faction, set.Id, set.Name, order?.Mode is { } mode ? (int)mode : EditSet.Off, order?.Amount ?? 1, order?.Best ?? false, order?.High ?? false, [.. pieces.Select(p =>
+    static SetView ViewOf(int faction, string at, LoadoutSet set, Order? order, Piece[] pieces) =>
+        new(faction, set.Id, at, set.Name, order?.Mode is { } mode ? (int)mode : EditSet.Off, order?.Amount ?? 1, order?.Best ?? false, order?.High ?? false, [.. pieces.Select(p =>
         {
             var line = order is not null && order.Lines.TryGetValue(p.Slot.Slot, out var at) ? at : new("", Guid.Empty, "");
 
@@ -416,10 +469,11 @@ sealed class SetOrders
     public void Write(BinaryWriter writer)
     {
         writer.Write(_orders.Count);
-        foreach (var ((place, set), order) in _orders)
+        foreach (var ((place, set, at), order) in _orders)
         {
             writer.Write(place);
             writer.Write(set);
+            writer.Write(at);
             writer.Write(order.Mode is { } mode ? (int)mode : EditSet.Off);
             writer.Write(order.Amount);
             writer.Write(order.Serial);
@@ -454,14 +508,14 @@ sealed class SetOrders
     }
 
     /// <summary>
-    /// Reads what <see cref="Write"/> wrote.
+    /// Reads what <see cref="Write"/> wrote, or what it wrote before there were bases: those orders are for whatever base can.
     /// </summary>
-    public void Read(BinaryReader reader)
+    public void Read(BinaryReader reader, bool bases)
     {
         Clear();
         for (int left = reader.ReadInt32(); left > 0; left--)
         {
-            var order = _orders[(reader.ReadInt32(), reader.ReadInt32())] = new();
+            var order = _orders[new(reader.ReadInt32(), reader.ReadInt32(), bases ? reader.ReadString() : "")] = new();
             int mode = reader.ReadInt32();
             order.Mode = mode == EditSet.Off ? null : (MakeMode)mode;
             order.Amount = Math.Clamp(reader.ReadInt32(), 1, JobRule.MaxStock);
@@ -483,10 +537,11 @@ sealed class SetOrders
     /// </summary>
     public void Hash(ref StateHasher hasher)
     {
-        foreach (var ((place, set), order) in _orders)
+        foreach (var ((place, set, at), order) in _orders)
         {
             hasher.Add(place);
             hasher.Add(set);
+            foreach (char c in at) hasher.Add((int)c);
             hasher.Add(order.Mode is { } mode ? (int)mode : EditSet.Off);
             hasher.Add(order.Amount);
             hasher.Add(order.Serial);

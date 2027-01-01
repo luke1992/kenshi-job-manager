@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using ColonyWindow;
 using HarmonyLib;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Simulation;
@@ -65,7 +66,7 @@ static class StockpileGuard
 
     #region Materials
 
-    static bool MayFetch(World world, string record, CharacterCold fetcher) => Of(world)?.Of(world, fetcher)?.Contains(record) != true;
+    static bool MayFetch(World world, BuildSite from, string record) => Of(world)?.Where(world, from.Id)?.Contains(record) != true;
 
     static bool MayBuildWith(World world, CharacterCold cold, string want) => Of(world)?.Of(world, cold)?.Contains(want) != true;
 
@@ -73,7 +74,7 @@ static class StockpileGuard
     /// An upgrade takes its materials from what the building holds: not when one of them is marked. The builders then fetch the others.
     /// </summary>
     static bool MayUpgradeWith(World world, BuildSite site) =>
-        Of(world)?.Of(world, site.Owner) is not { } marked || !site.Materials.Any(m => m.Required > m.Delivered && marked.Contains(m.Item));
+        Of(world)?.Where(world, site.Id) is not { } marked || !site.Materials.Any(m => m.Required > m.Delivered && marked.Contains(m.Item));
 
     /// <summary>
     /// Keeps the world a faction is in, which the research asks for.
@@ -86,7 +87,8 @@ static class StockpileGuard
     static void MayResearch(PlayerFaction faction, ResearchData r, ref bool __result)
     {
         if (!__result || faction.Research.Paid.Contains(r.Id, StringComparer.Ordinal) || !Worlds.TryGetValue(faction, out var world)) return;
-        if (Of(world)?.Of(world, faction.Index) is not { } marked) return;
+        // The game does not tell which of the benches it is for: in one base alone its marks keep the materials from being brought to the benches there.
+        if (Of(world)?.Of(world, faction.Index, "") is not { } marked) return;
 
         foreach (var (item, count) in r.CostAt(faction.Research.Times(r.Id)))
             if (count > 0 && marked.Contains(item)) __result = false;
@@ -120,12 +122,17 @@ static class StockpileGuard
 
     #endregion
 
+    static readonly HashSet<string> Nothing = [];
+
     /// <summary>
     /// Shows a shopper at the player's counter only what is not marked.
     /// </summary>
     static void ForSale(ref Inventory stock, int seller)
     {
-        if (seller < 0 || s_world is not { } world || Of(world)?.Of(world, seller) is not { } marked) return;
+        if (seller < 0 || s_world is not { } world || Of(world) is not { } stockpiles) return;
+
+        // Nor which counter it is at: what is a stockpile anywhere is not sold.
+        var marked = Bases.Of(world).For(seller).Select(b => b.Key).Prepend("").SelectMany(key => stockpiles.Of(world, seller, key) ?? Nothing).ToHashSet(StringComparer.Ordinal);
         if (!stock.Items.Exists(i => marked.Contains(i.Record))) return;
 
         var shown = new Inventory(stock.Width, stock.Height);

@@ -73,11 +73,12 @@ sealed class PriorityScreen
         var snapshot = player.Session.CurrentSnapshot;
         var view = snapshot.Extra<WorkersView>();
         var all = snapshot.Characters.Where(c => c is { IsPlayer: true, Animal: false } && c.Faction == player.Viewer.Faction).ToArray();
+        var here = all.Where(c => WorkersView.Shows(view, c.Id)).ToArray();
 
         float head = 29f * s, foot = 64f * s, gap = 8f * s;
         var well = new UiRect(r.X, r.Y + head + 5f * s, r.Width, MathF.Max(0, r.Height - head - 5f * s - foot - gap));
         DrawHead(canvas, new(r.X, r.Y, r.Width, head), KitParts.Inner(well, s), s);
-        DrawCrew(canvas, player, all, view, well, s);
+        DrawCrew(canvas, player, here, view, well, s);
         DrawFoot(canvas, player, all, view, new(r.X, well.Y + well.Height + gap, r.Width, foot), s);
     }
 
@@ -132,7 +133,11 @@ sealed class PriorityScreen
         KitParts.DrawList(canvas, ScrollId, well, rows.Count, RowHeight * s, 3f * s, s, (i, row) =>
         {
             if (rows[i].Who is { } who) DrawWho(canvas, player, who, view?.Of(who.Id)?.Priorities, levels, row, s);
-            else KitParts.DrawText(canvas, rows[i].Squad, row, 4f * s, 12f * s, canvas.Tokens.BrassLight);
+            else
+            {
+                KitParts.DrawText(canvas, rows[i].Squad, row with { Width = row.Width - 300f * s }, 4f * s, 12f * s, canvas.Tokens.BrassLight);
+                HomeChoice.DrawSquad(canvas, player, rows.Skip(i + 1).TakeWhile(r => r.Who is not null).Select(r => r.Who!.Id).ToArray(), view, row, s);
+            }
         });
     }
 

@@ -1,4 +1,5 @@
 using System.Numerics;
+using ColonyWindow;
 using Meitou.Simulation;
 using Meitou.Simulation.Items;
 using Meitou.Simulation.Population;
@@ -48,7 +49,7 @@ sealed class StockCheck(World world, Stockpiles stockpiles)
         if (!_known.TryGetValue(key, out var found))
         {
             found = haul ? OwnStorage(machine)
-                : Goods(machine) is { } item ? (InSettlement(machine, item), RoomAround(site.Position, site.Owner, item)) : null;
+                : Goods(machine) is { } item ? (InSettlement(machine, item), RoomAround(site, item)) : null;
             _known[key] = found;
         }
 
@@ -70,7 +71,7 @@ sealed class StockCheck(World world, Stockpiles stockpiles)
         Inventory[]? bags = null;
         Store[]? stores = null;
         Machine[]? makers = null;
-        var marked = stockpiles.Of(world, world.Buildings.Find(bench.Site)?.Owner ?? -1);
+        var marked = stockpiles.Where(world, bench.Site);
 
         return item =>
         {
@@ -116,14 +117,14 @@ sealed class StockCheck(World world, Stockpiles stockpiles)
     /// </summary>
     Store[] StoresFor(Machine bench) => SourcesFor(bench) is not { } site ? []
         : [.. _stores.Where(s => s.Owner == site.Owner && s.Machine.TakePriority != StoragePriority.Forbidden
-            && ProductionSystem.InSourceRange(s.Position, site.Position))];
+            && ProductionSystem.InSourceRange(s.Position, site.Position) && Bases.Same(world, s.Machine.Site, bench.Site))];
 
     /// <summary>
     /// The machines whose goods the game hauls to the bench. It never takes a bench's materials from another building of its own kind.
     /// </summary>
     Machine[] MakersFor(Machine bench) => SourcesFor(bench) is not { } site ? []
         : [.. world.Machines.Suppliers.Where(m => !m.Data.IsStorage && m.Data.Id != bench.Data.Id
-            && ProductionSystem.InSourceRange(m.Position, site.Position) && world.Buildings.Find(m.Site)?.Owner == site.Owner)];
+            && ProductionSystem.InSourceRange(m.Position, site.Position) && world.Buildings.Find(m.Site)?.Owner == site.Owner && Bases.Same(world, m.Site, bench.Site))];
 
     (int Owner, Vector3 Position)? SourcesFor(Machine bench) =>
         world.SystemOf<ProductionSystem>()?.Settings.AutoHaul == true && world.Buildings.Find(bench.Site) is { } site ? (site.Owner, site.Position) : null;
@@ -147,8 +148,8 @@ sealed class StockCheck(World world, Stockpiles stockpiles)
         return (grid.Items.Sum(i => i.Quantity), room);
     }
 
-    bool RoomAround(Vector3 at, int owner, string item) => _items?.Create(item) is { } sample
-        && _stores.Exists(s => s.Owner == owner && Vector3.DistanceSquared(s.Position, at) < ProductionSystem.JobRangeSq
+    bool RoomAround(Meitou.Simulation.Construction.BuildSite at, string item) => _items?.Create(item) is { } sample
+        && _stores.Exists(s => s.Owner == at.Owner && Vector3.DistanceSquared(s.Position, at.Position) < ProductionSystem.JobRangeSq && Bases.Same(world, s.Machine.Site, at.Id)
             && s.Machine.Data.Accepts(item, sample.Type) && s.Grid.HasRoomIn("main", sample));
 
     #region The settlement's stock
