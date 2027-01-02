@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Meitou.Data.Gameplay.Ai;
 using Meitou.Data.Gameplay.Bodies;
 using Meitou.Data.Gameplay.Construction;
@@ -152,7 +153,16 @@ static class WorkKinds
     /// <summary>
     /// The jobs of <paramref name="kind"/> that a machine gives; none for a machine of another kind. An automatic one is emptied and filled.
     /// </summary>
-    public static TaskType[] JobsAt(MachineData data, WorkKind kind)
+    public static TaskType[] JobsAt(MachineData data, WorkKind kind) => Jobs.GetValue(data, AllJobsAt)[(int)kind];
+
+    /// <summary>
+    /// The jobs by kind of work at each sort of machine, found once: every look for work asks for every machine.
+    /// </summary>
+    static readonly ConditionalWeakTable<MachineData, TaskType[][]> Jobs = [];
+
+    static TaskType[][] AllJobsAt(MachineData data) => [.. Enumerable.Range(0, Count).Select(kind => FindJobsAt(data, (WorkKind)kind))];
+
+    static TaskType[] FindJobsAt(MachineData data, WorkKind kind)
     {
         if (data.Function == ObjectRanges.TurretFunction) return kind == WorkKind.Turrets ? [TaskType.ManATurretPlayerJob] : [];
         if (data.IsTraining) return kind == WorkKind.Train ? [TaskType.UseTrainingDummy] : [];

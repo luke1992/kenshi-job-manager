@@ -184,7 +184,8 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
         }
 
         // The game's own systems ran first: a job this batch took off a list is noticed now, also while the clock is stopped.
-        bool now = commands.Count > 0;
+        bool now = GivenOrders.Any(commands);
+        if (now) _materials = null;
         if (now || _look) Look(world);
         FindWork(world, everyone: now);
         SeeOff(world);
@@ -916,13 +917,28 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
             .Select(m => new StationView(m.Site, Math.Max(0, m.Data.Stat), WorkKinds.KindOf(m.Data)));
 
     /// <summary>
+    /// What the benches have to work with and when it was counted: anew after an order, otherwise every <see cref="MaterialsEvery"/> ticks.
+    /// </summary>
+    MaterialsView[]? _materials;
+    long _materialsAt;
+
+    const int MaterialsEvery = 90;
+
+    MaterialsView[] MaterialsNow(World world)
+    {
+        if (_materials is null || world.Tick - _materialsAt is < 0 or >= MaterialsEvery) (_materials, _materialsAt) = (Materials(world), world.Tick);
+
+        return _materials;
+    }
+
+    /// <summary>
     /// What the players' benches can use of the materials of their recipes, counted as for a line that misses some.
     /// </summary>
     MaterialsView[] Materials(World world)
     {
         if (world.SystemOf<ProductionSystem>() is not { } production) return [];
 
-        var stock = new StockCheck(world, Stockpiles);
+        var stock = _stock ?? new StockCheck(world, Stockpiles);
         var benches = new List<MaterialsView>();
         foreach (var machine in world.Machines.All)
         {
@@ -977,7 +993,7 @@ sealed class JobSystem : IPausedCommandHandler, IChooserOwner, IGoalDesireFilter
 
         StationView[] stations = [.. Stations(world)];
 
-        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations), Materials(world), _sets.View, Stockpiles.View(world), _chains.View(), _chains.Chaining(world)) { Nodes = _removed.View(world) };
+        return new(workers, kinds, _orders.View(world), _benches.View(world), stations, Levels(world, stations), MaterialsNow(world), _sets.View, Stockpiles.View(world), _chains.View(), _chains.Chaining(world)) { Nodes = _removed.View(world) };
     }
 
     #endregion

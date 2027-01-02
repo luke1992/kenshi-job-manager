@@ -58,7 +58,12 @@ sealed class CrewSystem : IPausedCommandHandler, ISnapshotSource
     const int LookEvery = 15;
 
     /// <summary>
-    /// The work by priority of each character as last looked at: one character a tick, since it asks about every machine.
+    /// The ticks in which the work of everyone is looked at once, one character at a time: three seconds of game time.
+    /// </summary>
+    const int Round = 90;
+
+    /// <summary>
+    /// The work by priority of each character as last looked at: one character at a time, since it asks about every machine.
     /// </summary>
     readonly Dictionary<CharacterId, IReadOnlyList<WorkView>> _work = [];
 
@@ -70,7 +75,7 @@ sealed class CrewSystem : IPausedCommandHandler, ISnapshotSource
 
     public StuckOn StuckOf(CharacterId character) => _stuck.GetValueOrDefault(character);
 
-    int _next;
+    int _next, _wait;
     CrewView? _view;
 
     /// <inheritdoc/>
@@ -87,16 +92,17 @@ sealed class CrewSystem : IPausedCommandHandler, ISnapshotSource
         var crew = Crew(world);
         if (crew.Count == 0) return;
 
-        _next = (_next + 1) % crew.Count;
+        bool turn = --_wait <= 0;
+        if (turn) (_next, _wait) = ((_next + 1) % crew.Count, Round / crew.Count);
         for (int i = 0; i < crew.Count; i++)
-            if (i == _next || !_work.ContainsKey(crew[i].Id)) _work[crew[i].Id] = jobs.Explain(world, crew[i].Slot, crew[i].Cold);
+            if (turn && i == _next || !_work.ContainsKey(crew[i].Id)) _work[crew[i].Id] = jobs.Explain(world, crew[i].Slot, crew[i].Cold);
 
         if (world.Tick % LookEvery == 0)
             foreach (var (id, slot, cold) in crew) _stuck[id] = Watch.Look(world, id, slot, cold, _work[id]);
         foreach (var command in commands)
             if (command is Free free) _stuck.Remove(free.Character);
 
-        if (_view is null || commands.Count > 0 || world.Tick % LookEvery == 0) _view = new([.. crew.Select(c => Member(c.Id, c.Cold))]);
+        if (_view is null || GivenOrders.Any(commands) || world.Tick % LookEvery == 0) _view = new([.. crew.Select(c => Member(c.Id, c.Cold))]);
     }
 
     /// <inheritdoc/>

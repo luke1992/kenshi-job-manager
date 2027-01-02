@@ -66,10 +66,19 @@ sealed class StockCheck(World world, Stockpiles stockpiles)
     /// </summary>
     public Func<string, float> Materials(Machine bench)
     {
+        if (!_materials.TryGetValue(bench.Site, out var has)) _materials[bench.Site] = has = CountMaterials(bench);
+
+        return has;
+    }
+
+    readonly Dictionary<string, Func<string, float>> _materials = [];
+
+    Func<string, float> CountMaterials(Machine bench)
+    {
         var known = new Dictionary<string, float>();
         Inventory[]? bags = null;
         Store[]? stores = null;
-        Machine[]? makers = null;
+        Dictionary<string, int>? made = null;
         var marked = stockpiles.Where(world, bench.Site);
 
         return item =>
@@ -79,10 +88,10 @@ sealed class StockCheck(World world, Stockpiles stockpiles)
 
             bags ??= BagsFor(bench.Site);
             stores ??= StoresFor(bench);
-            makers ??= MakersFor(bench);
+            made ??= Made(MakersFor(bench));
 
             return known[item] = InBench(bench, item) + bags.Sum(b => ProductionSystem.Carried(b, item).Sum(i => i.Quantity))
-                + stores.Sum(s => s.Loose.GetValueOrDefault(item)) + makers.Sum(m => Made(m, item));
+                + stores.Sum(s => s.Loose.GetValueOrDefault(item)) + made.GetValueOrDefault(item);
         };
     }
 
@@ -128,13 +137,21 @@ sealed class StockCheck(World world, Stockpiles stockpiles)
     (int Owner, Vector3 Position)? SourcesFor(Machine bench) =>
         world.SystemOf<ProductionSystem>()?.Settings.AutoHaul == true && world.Buildings.Find(bench.Site) is { } site ? (site.Owner, site.Position) : null;
 
-    static int Made(Machine maker, string item)
+    /// <summary>
+    /// The goods made and not yet taken away at some machines.
+    /// </summary>
+    static Dictionary<string, int> Made(Machine[] makers)
     {
-        int has = maker.Output is { } output && output.Recipe.Item == item ? output.Count : 0;
-        foreach (var done in maker.Craft?.Done ?? [])
-            if (done.Record == item) has += done.Quantity;
+        var made = new Dictionary<string, int>();
+        foreach (var maker in makers)
+        {
+            if (maker.Output is { } output) Add(output.Recipe.Item, output.Count);
+            foreach (var done in maker.Craft?.Done ?? []) Add(done.Record, done.Quantity);
+        }
 
-        return has;
+        return made;
+
+        void Add(string item, int count) => made[item] = made.GetValueOrDefault(item) + count;
     }
 
     static (int Stock, bool Room)? OwnStorage(Machine machine)

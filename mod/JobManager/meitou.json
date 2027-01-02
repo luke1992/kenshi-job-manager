@@ -1,8 +1,8 @@
 {
   "id": "job.manager",
-  "version": "0.28.0",
+  "version": "0.28.1",
   "apiVersion": 9,
   "assemblies": ["JobManager.dll"],
   "entry": "JobManager.JobManagerMod",
-  "dependencies": [{ "id": "base.core", "version": ">=0.1.1 <0.2.0" }]
+  "dependencies": [{ "id": "base.core", "version": ">=0.1.3 <0.2.0" }]
 }
